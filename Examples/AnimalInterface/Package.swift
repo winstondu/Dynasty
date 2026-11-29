@@ -5,7 +5,7 @@ let package = Package(
     name: "AnimalInterface",
     platforms: [.macOS(.v10_15)],
     products: [.library(name: "AnimalInterface", type: .dynamic, targets: ["AnimalInterface"])],
-    dependencies: [.package(path: "../..")],
+    dependencies: [.package(name: "Dynasty", path: "../..")],
     targets: [
         .target(
             name: "AnimalInterface",

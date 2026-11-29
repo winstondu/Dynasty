@@ -12,7 +12,7 @@ let package = Package(
             targets: ["AnimalInterface"]),
     ],
     dependencies: [
-        .package(path: "../../.."),
+        .package(name: "Dynasty", path: "../../.."),
     ],
     targets: [
         .target(
