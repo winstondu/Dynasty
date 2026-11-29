@@ -8,7 +8,7 @@ let package = Package(
     dependencies: [
         .package(path: "../../../Examples/AnimalInterface"),
         .package(path: "../../../Examples/TrickInterface"),
-        .package(path: "../../.."),
+        .package(name: "Dynasty", path: "../../.."),
     ],
     targets: [
         .target(name: "LoggedDogPlugin", dependencies: [

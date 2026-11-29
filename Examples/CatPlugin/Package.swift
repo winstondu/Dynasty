@@ -7,7 +7,7 @@ let package = Package(
     products: [.library(name: "CatPlugin", type: .dynamic, targets: ["CatPlugin"])],
     dependencies: [
         .package(path: "../AnimalInterface"),
-        .package(path: "../.."),
+        .package(name: "Dynasty", path: "../.."),
     ],
     targets: [
         .target(name: "CatPlugin", dependencies: [

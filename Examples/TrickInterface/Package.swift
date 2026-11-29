@@ -5,7 +5,7 @@ let package = Package(
     name: "TrickInterface",
     platforms: [.macOS(.v10_15)],
     products: [.library(name: "TrickInterface", type: .dynamic, targets: ["TrickInterface"])],
-    dependencies: [.package(path: "../..")],
+    dependencies: [.package(name: "Dynasty", path: "../..")],
     targets: [
         .target(
             name: "TrickInterface",
