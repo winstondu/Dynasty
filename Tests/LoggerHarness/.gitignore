@@ -2,3 +2,4 @@
 .dist.err
 .build/
 */.build/
+Package.resolved

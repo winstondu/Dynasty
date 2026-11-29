@@ -8,7 +8,7 @@ Type-safe plugins for Swift on iOS and macOS: ship feature code as embedded dyna
 
 ![A binary being loaded dynamically from storage into memory](res/sc_5.jpeg)
 
-**Platforms:** iOS 13+ · macOS 10.15+ · Swift 6 toolchain (`swift-tools-version: 6.0`)
+**Platforms:** iOS 13+ · macOS 10.15+ · tvOS 13+ · visionOS 1+ · Swift 6 toolchain (`swift-tools-version: 6.0`)
 
 ```swift
 @DyLibConnect(Animal.self, framework: "AnimalImplementation")

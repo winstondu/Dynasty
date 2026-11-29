@@ -4,12 +4,10 @@ import CompilerPluginSupport
 import Foundation
 import PackageDescription
 
-let shippingSettings: [SwiftSetting] = [
-    .enableExperimentalFeature("StrictConcurrency"),
-]
-
 var dependencies: [Package.Dependency] = [
-    .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "603.0.0"),
+    // 600 is the oldest major the macros compile against (509 and 510 lack
+    // lexicalContext and throwsClause); 600 through 604 pass the test suite.
+    .package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.0"..<"605.0.0"),
 ]
 
 var targets: [Target] = [
@@ -21,13 +19,11 @@ var targets: [Target] = [
             .product(name: "SwiftSyntax", package: "swift-syntax"),
             .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
             .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
-        ],
-        swiftSettings: shippingSettings
+        ]
     ),
     .target(
         name: "Dynasty",
-        dependencies: ["DynastyMacros"],
-        swiftSettings: shippingSettings
+        dependencies: ["DynastyMacros"]
     ),
 ]
 
@@ -40,15 +36,9 @@ if ProcessInfo.processInfo.environment["DYLIB_DEV"] == "1" {
     #error("DYLIB_DEV tests support arm64 and x86_64 macOS hosts")
     #endif
 
-    let testSettings: [SwiftSetting] = [
-        .enableExperimentalFeature("StrictConcurrency"),
-    ]
     let testLinkerSettings: [LinkerSetting] = [
         .unsafeFlags([
             "-target", "\(architecture)-apple-macosx14.0",
-            "-L", "/Library/Developer/CommandLineTools/Library/Developer/usr/lib",
-            "-Xlinker", "-rpath",
-            "-Xlinker", "/Library/Developer/CommandLineTools/Library/Developer/usr/lib",
         ]),
     ]
 
@@ -64,8 +54,7 @@ if ProcessInfo.processInfo.environment["DYLIB_DEV"] == "1" {
                 .product(name: "SwiftSyntaxMacroExpansion", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxMacrosGenericTestSupport", package: "swift-syntax"),
                 .product(name: "Testing", package: "swift-testing"),
-            ],
-            swiftSettings: testSettings
+            ]
         ),
         .testTarget(
             name: "DynastyTests",
@@ -73,7 +62,6 @@ if ProcessInfo.processInfo.environment["DYLIB_DEV"] == "1" {
                 "Dynasty",
                 .product(name: "Testing", package: "swift-testing"),
             ],
-            swiftSettings: testSettings,
             linkerSettings: testLinkerSettings
         ),
     ]
@@ -84,6 +72,8 @@ let package = Package(
     platforms: [
         .macOS(.v10_15),
         .iOS(.v13),
+        .tvOS(.v13),
+        .visionOS(.v1),
     ],
     products: [
         .library(
@@ -94,5 +84,5 @@ let package = Package(
     ],
     dependencies: dependencies,
     targets: targets,
-    swiftLanguageModes: [.v5]
+    swiftLanguageModes: [.v6]
 )
