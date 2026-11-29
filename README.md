@@ -135,6 +135,8 @@ Every entry point returns a pointer to a fixed, C-layout header. The host reads 
 - The first requirement call goes through `DyLibLazyPlugin.loadIfNeeded()`. Concurrent first calls collapse into one load, and later calls hit the cached instance.
 - `DyLibLoader` computes a topological plan over `dependencies`, opens each image once in a process-wide, reference-counted registry keyed by canonical path, and never calls `dlopen` while holding its lock (image initializers may take locks of their own).
 - **Failures are not cached.** If the framework is missing, the next call retries.
+- **A load that depends on itself fails instead of hanging.** The first load runs the plugin's `init()`. If that `init()` uses its own connection, or two plugins' initializers use each other (on one thread or across two), the load throws `DyLibError.reentrantLoad` with the chain of interfaces, for example `Animal -> Trick -> Animal`. A plugin may freely use a *different* connection from its `init()`.
+- **A plugin's `init()` must not block on another thread.** If it calls `DispatchQueue.main.sync` while the main thread is waiting for that same plugin, the two deadlock. The loader cannot see a wait inside GCD, so it cannot detect this one; a [load logger](#logging-lazy-loads) is told when the main thread has been waiting for several seconds.
 - How a failure surfaces depends on the requirement. `throws` and `async throws` requirements rethrow the `DyLibError`. A non-throwing requirement has no way to report one, so the proxy traps with the interface name and the error text. So do `rethrows` and typed-throws (`throws(MyError)`) requirements, whose signatures cannot carry a `DyLibError`. When you need to handle a missing plugin gracefully, call `try DogPlugin.loadIfNeeded()` first.
 
 ## The golden rule: one copy of every shared module
@@ -235,7 +237,14 @@ enum DogPlugin {}
 - `didLoad` fires on success and on failure, so a load that is about to trap a non-throwing proxy requirement is logged first. `willLoad` is optional and defaults to a no-op.
 - `duration` is in seconds on the monotonic uptime clock, from the first call to a usable instance, covering `dlopen` of the image and its dependencies, the symbol lookup, header validation, and the factory call.
 - Leave `logger:` out and nothing is logged; the connection expands exactly as before and reads no clock. There is no global logger, so two connections can log differently.
-- Callbacks run outside `DyLibLoader`'s lock but inside the connection's own, so a logger must not call into the connection it is logging.
+- No lock is held during a callback. In `didLoad` the outcome is already published, so a logger may use the connection. In `willLoad` the connection is still loading, so using it throws `reentrantLoad`.
+- `didStall` is optional. It is called once, on the main thread, when it has waited more than three seconds for a load another thread started. That usually means the plugin's `init()` is blocked on the main thread, which is a deadlock:
+
+  ```swift
+  static func didStall(_ event: DyLibLoadStall) {
+      log.fault("Main thread stuck \(event.waited)s waiting for \(event.interface) at \(event.path)")
+  }
+  ```
 
 ## Setting up an iOS app
 
@@ -312,6 +321,7 @@ All loader failures are `DyLibError`:
 | `specTypeMismatch(expected:found:)` | The spec metadata is not identical to the host's, or the factory value cannot be cast to the interface. This catches wrong-spec entries and duplicated interface modules. |
 | `dependencyCycle(path:)` | A `DyLibLibrary` dependency graph contains a cycle. |
 | `notLoaded(path:)` | An operation received a closed, stale, or otherwise unregistered handle. |
+| `reentrantLoad(chain:)` | A first load would have had to wait for itself: a plugin's `init()` or a `willLoad` logger used a connection that was still loading. `chain` names the interfaces involved. |
 
 ### Unloading
 

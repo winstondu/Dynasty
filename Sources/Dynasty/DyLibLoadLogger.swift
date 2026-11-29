@@ -4,19 +4,27 @@ import Foundation
 ///
 /// Pass a conforming type to `@DyLibConnect(..., logger: PluginLog.self)`.
 /// Cache hits never produce events; a failed load produces one and the next
-/// call retries, so every attempt is visible. Callbacks run under the
-/// connection's own lock, so a logger must not call back into the connection
-/// it is logging. `DyLibLoader`'s lock is never held during a callback.
+/// call retries, so every attempt is visible. No lock is held during a
+/// callback. `willLoad` runs while the connection is still loading, so using
+/// the connection from it throws `DyLibError.reentrantLoad`; by the time
+/// `didLoad` runs the outcome is published and the connection is usable.
 public protocol DyLibLoadLogger {
     /// Called immediately before `dlopen` of the connection's image begins.
     static func willLoad(_ event: DyLibLoadStart)
     /// Called after the load finishes, on success and on failure. A failure is
     /// reported here before a non-throwing proxy requirement traps on it.
     static func didLoad(_ event: DyLibLoadResult)
+    /// Called once, on the main thread, when it has waited several seconds for
+    /// a load that another thread started. The usual cause is a plugin
+    /// initializer that is blocked on the main thread (for example in
+    /// `DispatchQueue.main.sync`), which is a deadlock the loader cannot
+    /// detect or break. The wait continues after this call.
+    static func didStall(_ event: DyLibLoadStall)
 }
 
 public extension DyLibLoadLogger {
     static func willLoad(_ event: DyLibLoadStart) {}
+    static func didStall(_ event: DyLibLoadStall) {}
 }
 
 public struct DyLibLoadStart: Sendable {
@@ -46,5 +54,19 @@ public struct DyLibLoadResult: Sendable {
         self.path = path
         self.duration = duration
         self.error = error
+    }
+}
+
+public struct DyLibLoadStall: Sendable {
+    /// The interface the main thread is waiting for.
+    public let interface: String
+    public let path: String
+    /// Seconds the main thread had waited when the event was sent.
+    public let waited: TimeInterval
+
+    public init(interface: String, path: String, waited: TimeInterval) {
+        self.interface = interface
+        self.path = path
+        self.waited = waited
     }
 }
