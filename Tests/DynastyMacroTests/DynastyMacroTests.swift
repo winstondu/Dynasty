@@ -64,9 +64,9 @@ private func assertExpansion(
             }
 
             public struct AnimalLazyProxy: Animal {
-                private let _resolve: () throws -> any Animal
+                nonisolated(unsafe) private let _resolve: () throws -> any Animal
 
-                public init(_ resolve: @escaping () throws -> any Animal) {
+                nonisolated public init(_ resolve: @escaping () throws -> any Animal) {
                     self._resolve = resolve
                 }
 
@@ -129,9 +129,9 @@ private func assertExpansion(
             }
 
             public struct ServiceLazyProxy: Service {
-                private let _resolve: () throws -> any Service
+                nonisolated(unsafe) private let _resolve: () throws -> any Service
 
-                public init(_ resolve: @escaping () throws -> any Service) {
+                nonisolated public init(_ resolve: @escaping () throws -> any Service) {
                     self._resolve = resolve
                 }
 
@@ -409,9 +409,9 @@ private func assertExpansion(
             }
 
             public struct AnimalLazyProxy: Animal {
-                private let _resolve: () throws -> any Animal
+                nonisolated(unsafe) private let _resolve: () throws -> any Animal
 
-                public init(_ resolve: @escaping () throws -> any Animal) {
+                nonisolated public init(_ resolve: @escaping () throws -> any Animal) {
                     self._resolve = resolve
                 }
 

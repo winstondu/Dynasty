@@ -108,9 +108,80 @@ public struct DyLibInterfaceMacro: PeerMacro {
     }
 
     private struct UnsupportedRequirement {
+        var kind = "requirement"
         let name: String
         let reason: String
         let node: Syntax
+    }
+
+    /// How a forwarding body reaches the plugin and which effect keywords it needs.
+    private struct Forwarding {
+        /// `(try _resolve())` rethrows a load failure; `_resolved()` traps on it.
+        let resolve: String
+        let effectPrefix: String
+
+        init(isAsync: Bool, throwsClause: ThrowsClauseSyntax?) {
+            let thrownType = throwsClause?.type?.trimmedDescription
+            let canThrow = throwsClause != nil && thrownType != "Never"
+            // Only an untyped `throws` can carry a DyLibError. `rethrows` and
+            // typed throws have no room for one, so a load failure traps there.
+            let propagatesLoadFailure = canThrow
+                && throwsClause?.throwsSpecifier.tokenKind == .keyword(.throws)
+                && (thrownType == nil || ["any Error", "any Swift.Error"].contains(thrownType))
+            resolve = propagatesLoadFailure ? "(try _resolve())" : "_resolved()"
+            effectPrefix = (canThrow ? "try " : "") + (isAsync ? "await " : "")
+        }
+    }
+
+    /// What the protocol's inheritance clause means for its proxy.
+    private struct Inheritance {
+        var isSendable = false
+        var unsupported: [UnsupportedRequirement] = []
+
+        init(_ clause: InheritanceClauseSyntax?) {
+            for inherited in clause?.inheritedTypes ?? [] {
+                for name in inherited.type.trimmedDescription.split(separator: "&") {
+                    var name = name.filter { !$0.isWhitespace }
+                    if name.hasPrefix("Swift.") { name.removeFirst("Swift.".count) }
+                    switch name {
+                    case "Sendable":
+                        isSendable = true
+                    case "Copyable", "Escapable", "SendableMetatype":
+                        break
+                    case "AnyObject", "Actor", "AnyActor":
+                        unsupported.append(UnsupportedRequirement(
+                            kind: "inherited constraint",
+                            name: name,
+                            reason: "the proxy is a struct and cannot satisfy a class or actor constraint",
+                            node: Syntax(inherited.type)
+                        ))
+                    default:
+                        unsupported.append(UnsupportedRequirement(
+                            kind: "inherited protocol",
+                            name: name,
+                            reason: "a macro cannot see the requirements of an inherited protocol",
+                            node: Syntax(inherited.type)
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Attributes copied onto a forwarding member, each on its own line.
+    private static func attributePrefix(_ attributes: AttributeListSyntax) -> String {
+        attributes
+            .map { "\($0.trimmedDescription)\n" }
+            .joined()
+    }
+
+    /// `@available` attributes of the protocol; every generated peer needs
+    /// them, because each one names the protocol.
+    private static func availabilityPrefix(_ attributes: AttributeListSyntax) -> String {
+        attributes
+            .filter { $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "available" }
+            .map { "\($0.trimmedDescription)\n" }
+            .joined()
     }
 
     public static func expansion(
@@ -150,8 +221,9 @@ public struct DyLibInterfaceMacro: PeerMacro {
         let specName = PluginNaming.specName(for: protocolName)
         let proxyName = PluginNaming.proxyName(for: protocolName)
         let symbol = PluginNaming.symbolName(for: protocolName, version: version)
+        let availability = availabilityPrefix(protocolDeclaration.attributes)
         let spec = DeclSyntax(stringLiteral: """
-        public enum \(specName): DyLibPluginSpec {
+        \(availability)public enum \(specName): DyLibPluginSpec {
             public typealias Interface = any \(protocolName)
             public static var symbolName: String { "\(symbol)" }
             public static func load(from path: String) throws -> any \(protocolName) {
@@ -170,8 +242,9 @@ public struct DyLibInterfaceMacro: PeerMacro {
         """)
         guard proxyEnabled else { return [spec] }
 
+        let inheritance = Inheritance(protocolDeclaration.inheritanceClause)
         var proxyMembers: [ProxyMember] = []
-        var unsupportedRequirements: [UnsupportedRequirement] = []
+        var unsupportedRequirements = inheritance.unsupported
         for member in protocolDeclaration.memberBlock.members {
             if let function = member.decl.as(FunctionDeclSyntax.self) {
                 if let unsupported = unsupportedFunction(function) {
@@ -210,7 +283,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
                     node: requirement.node,
                     message: MacroDiagnostic(
                         "interface.unsupportedProxyRequirement",
-                        "@DyLibInterface cannot generate a lazy proxy for requirement '\(requirement.name)': \(requirement.reason). Mark the interface @DyLibInterface(proxy: false) to suppress proxy generation."
+                        "@DyLibInterface cannot generate a lazy proxy for \(requirement.kind) '\(requirement.name)': \(requirement.reason). Mark the interface @DyLibInterface(proxy: false) to suppress proxy generation."
                     )
                 ))
             }
@@ -223,11 +296,18 @@ public struct DyLibInterfaceMacro: PeerMacro {
         let forwardedSection = forwardedDeclarations.isEmpty
             ? ""
             : "\n\n\(forwardedDeclarations)"
+        // A Sendable interface needs a Sendable proxy, so its resolver must be too.
+        let resolver = "\(inheritance.isSendable ? "@Sendable " : "")() throws -> any \(protocolName)"
+        // A global-actor protocol makes its proxy infer that isolation, which the
+        // macro cannot see. Keeping the resolver and the initializer nonisolated
+        // lets a connection build the proxy from any context either way; the
+        // resolver is only ever called from the proxy's own members.
+        let storage = inheritance.isSendable ? "nonisolated" : "nonisolated(unsafe)"
         let proxy = DeclSyntax(stringLiteral: """
-        public struct \(proxyName): \(protocolName) {
-            private let _resolve: () throws -> any \(protocolName)
+        \(availability)public struct \(proxyName): \(protocolName) {
+            \(storage) private let _resolve: \(resolver)
 
-            public init(_ resolve: @escaping () throws -> any \(protocolName)) {
+            nonisolated public init(_ resolve: @escaping \(resolver)) {
                 self._resolve = resolve
             }
 
@@ -258,6 +338,13 @@ public struct DyLibInterfaceMacro: PeerMacro {
                 node: Syntax(function.name)
             )
         }
+        if function.signature.parameterClause.parameters.contains(where: { $0.ellipsis != nil }) {
+            return UnsupportedRequirement(
+                name: function.name.text,
+                reason: "variadic parameters cannot be forwarded",
+                node: Syntax(function.name)
+            )
+        }
         return nil
     }
 
@@ -284,22 +371,16 @@ public struct DyLibInterfaceMacro: PeerMacro {
         }.joined(separator: ", ")
 
         let effects = function.signature.effectSpecifiers
-        let isAsync = effects?.asyncSpecifier != nil
-        let isThrowing = effects?.throwsClause != nil
-        let resolve = isThrowing ? "(try _resolve())" : "_resolved()"
-        let effectPrefix: String
-        switch (isAsync, isThrowing) {
-        case (true, true): effectPrefix = "try await "
-        case (true, false): effectPrefix = "await "
-        case (false, true): effectPrefix = "try "
-        case (false, false): effectPrefix = ""
-        }
+        let forwarding = Forwarding(
+            isAsync: effects?.asyncSpecifier != nil,
+            throwsClause: effects?.throwsClause
+        )
 
         let genericParameters = function.genericParameterClause?.trimmedDescription ?? ""
         let whereClause = function.genericWhereClause.map { " \($0.trimmedDescription)" } ?? ""
         return ProxyMember(declaration: """
-            public func \(function.name.trimmedDescription)\(genericParameters)\(signature.trimmedDescription)\(whereClause) {
-                \(effectPrefix)\(resolve).\(function.name.trimmedDescription)(\(arguments))
+            \(attributePrefix(function.attributes))public func \(function.name.trimmedDescription)\(genericParameters)\(signature.trimmedDescription)\(whereClause) {
+                \(forwarding.effectPrefix)\(forwarding.resolve).\(function.name.trimmedDescription)(\(arguments))
             }
             """)
     }
@@ -345,28 +426,23 @@ public struct DyLibInterfaceMacro: PeerMacro {
                 continue
             }
 
-            let isAsync = getter.effectSpecifiers?.asyncSpecifier != nil
-            let isThrowing = getter.effectSpecifiers?.throwsClause != nil
-            let resolve = isThrowing ? "(try _resolve())" : "_resolved()"
-            let effectPrefix: String
-            switch (isAsync, isThrowing) {
-            case (true, true): effectPrefix = "try await "
-            case (true, false): effectPrefix = "await "
-            case (false, true): effectPrefix = "try "
-            case (false, false): effectPrefix = ""
-            }
+            let forwarding = Forwarding(
+                isAsync: getter.effectSpecifiers?.asyncSpecifier != nil,
+                throwsClause: getter.effectSpecifiers?.throwsClause
+            )
+            let attributes = attributePrefix(variable.attributes)
             let getterEffects = getter.effectSpecifiers.map { " \($0.trimmedDescription)" } ?? ""
             if getterEffects.isEmpty {
                 members.append(ProxyMember(declaration: """
-                    public var \(name): \(type) {
-                        \(effectPrefix)\(resolve).\(name)
+                    \(attributes)public var \(name): \(type) {
+                        \(forwarding.effectPrefix)\(forwarding.resolve).\(name)
                     }
                     """))
             } else {
                 members.append(ProxyMember(declaration: """
-                    public var \(name): \(type) {
+                    \(attributes)public var \(name): \(type) {
                         get\(getterEffects) {
-                            \(effectPrefix)\(resolve).\(name)
+                            \(forwarding.effectPrefix)\(forwarding.resolve).\(name)
                         }
                     }
                     """))

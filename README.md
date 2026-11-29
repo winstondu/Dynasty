@@ -135,7 +135,7 @@ Every entry point returns a pointer to a fixed, C-layout header. The host reads 
 - The first requirement call goes through `DyLibLazyPlugin.loadIfNeeded()`. Concurrent first calls collapse into one load, and later calls hit the cached instance.
 - `DyLibLoader` computes a topological plan over `dependencies`, opens each image once in a process-wide, reference-counted registry keyed by canonical path, and never calls `dlopen` while holding its lock (image initializers may take locks of their own).
 - **Failures are not cached.** If the framework is missing, the next call retries.
-- How a failure surfaces depends on the requirement. `throws` and `async throws` requirements rethrow the `DyLibError`. A non-throwing requirement has no way to report one, so the proxy traps with the interface name and the error text. When you need to handle a missing plugin gracefully, call `try DogPlugin.loadIfNeeded()` first.
+- How a failure surfaces depends on the requirement. `throws` and `async throws` requirements rethrow the `DyLibError`. A non-throwing requirement has no way to report one, so the proxy traps with the interface name and the error text. So do `rethrows` and typed-throws (`throws(MyError)`) requirements, whose signatures cannot carry a `DyLibError`. When you need to handle a missing plugin gracefully, call `try DogPlugin.loadIfNeeded()` first.
 
 ## The golden rule: one copy of every shared module
 
@@ -207,7 +207,9 @@ let dog = try AnimalPluginSpec.load(from: DyLibLibrary(
 
 **Graceful failure.** `try DogPlugin.loadIfNeeded()` returns the instance or throws, and `DogPlugin.isLoaded` reports whether it is cached.
 
-**Proxy-less interfaces.** Lazy proxies cannot forward initializer or static requirements, `mutating` methods, settable properties, subscripts, or associated types. The macro names the offending requirement and skips the proxy. Use `@DyLibInterface(proxy: false)` for such interfaces and call `loadIfNeeded()` instead of `instance`.
+**What a proxy carries over.** Attributes on a requirement (`@MainActor`, `@available`, `@discardableResult`) are copied to the forwarding member, and `@available` on the protocol is copied to the generated spec and proxy. A `Sendable` interface gets a `Sendable` proxy, and a global-actor interface (`@MainActor public protocol`) gets a proxy that a connection can still create from any context.
+
+**Proxy-less interfaces.** Lazy proxies cannot forward initializer or static requirements, `mutating` methods, settable properties, subscripts, associated types, or variadic parameters. They also cannot be generated for a protocol that inherits another protocol (other than `Sendable`), because a macro cannot see the inherited requirements, or for a class-constrained protocol, because the proxy is a struct. The macro names the offending requirement and skips the proxy. Use `@DyLibInterface(proxy: false)` for such interfaces and call `loadIfNeeded()` instead of `instance`.
 
 **Open flags.** `DyLibLibrary` defaults to `[.now, .local, .first]`. `RTLD_FIRST` confines symbol lookup to the requested image rather than its dependencies. The registry is keyed by canonical path, so the first open's flags win while the image stays resident.
 

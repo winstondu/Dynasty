@@ -7,7 +7,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     dependencies: [
         .package(path: "../../../Examples/AnimalInterface"),
-        .package(path: "../../.."),
+        .package(name: "Dynasty", path: "../../.."),
     ],
     targets: [
         .target(name: "CompileFail", dependencies: [

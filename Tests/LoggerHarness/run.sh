@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # End-to-end adversarial harness for the lazy-load logger.
-# Must run from a checkout whose directory is named Dynasty (SwiftPM
-# derives the root package identity from it).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

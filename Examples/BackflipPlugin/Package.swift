@@ -7,7 +7,7 @@ let package = Package(
     products: [.library(name: "BackflipPlugin", type: .dynamic, targets: ["BackflipPlugin"])],
     dependencies: [
         .package(path: "../TrickInterface"),
-        .package(path: "../.."),
+        .package(name: "Dynasty", path: "../.."),
     ],
     targets: [
         .target(name: "BackflipPlugin", dependencies: [

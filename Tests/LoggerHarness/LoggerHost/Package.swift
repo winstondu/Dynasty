@@ -7,7 +7,7 @@ let package = Package(
     products: [.executable(name: "LoggerHost", targets: ["LoggerHost"])],
     dependencies: [
         .package(path: "../../../Examples/AnimalInterface"),
-        .package(path: "../../.."),
+        .package(name: "Dynasty", path: "../../.."),
     ],
     targets: [
         .executableTarget(name: "LoggerHost", dependencies: [

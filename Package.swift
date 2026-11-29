@@ -64,6 +64,17 @@ if ProcessInfo.processInfo.environment["DYLIB_DEV"] == "1" {
             ],
             linkerSettings: testLinkerSettings
         ),
+        // Swift 6 mode, so isolation and Sendable mistakes in generated
+        // proxies are errors here instead of warnings.
+        .testTarget(
+            name: "DynastyProxyTests",
+            dependencies: [
+                "Dynasty",
+                .product(name: "Testing", package: "swift-testing"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v6)],
+            linkerSettings: testLinkerSettings
+        ),
     ]
 }
 

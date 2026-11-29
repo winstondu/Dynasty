@@ -12,7 +12,7 @@ let package = Package(
             targets: ["TrickInterface"]),
     ],
     dependencies: [
-        .package(path: "../../.."),
+        .package(name: "Dynasty", path: "../../.."),
     ],
     targets: [
         .target(
