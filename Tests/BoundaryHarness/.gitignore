@@ -1,0 +1,6 @@
+.dist/
+.dist.err
+.build/
+*/.build/
+*/.build-stale/
+Package.resolved

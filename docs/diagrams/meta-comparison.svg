@@ -62,7 +62,7 @@
 <text x="576" y="664" class="t">Compiler checks + runtime guards</text>
 <text x="576" y="688" class="b">Compile time: conformance, derived symbol names,</text>
 <text x="576" y="707" class="b">typed connection dependencies.</text>
-<text x="576" y="726" class="b">Runtime: header magic, ABI version, spec identity.</text>
+<text x="576" y="726" class="b">Runtime: magic, ABI, interface fingerprint, spec.</text>
 <line x1="450" y1="692.0" x2="550" y2="692.0" stroke="#57606a" stroke-width="2" marker-end="url(#ah)"/>
 <rect x="30" y="760" width="410" height="108" rx="8" fill="#ddf4ff" stroke="#54aeff"/>
 <text x="46" y="786" class="t">Cost Meta noted</text>
