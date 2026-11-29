@@ -182,6 +182,24 @@ private let forwardedRequirements: [Forwarded] = [
         """
     ),
     Forwarded(
+        "a parameter named await is forwarded in backticks",
+        requirement: "func value(await: Int) -> Int",
+        proxyMember: """
+        public func value(await: Int) -> Int {
+            _resolved().value(await: `await`)
+        }
+        """
+    ),
+    Forwarded(
+        "a parameter named await is forwarded in backticks to an async requirement",
+        requirement: "func settle(await: Bool) async throws -> Int",
+        proxyMember: """
+        public func settle(await: Bool) async throws -> Int {
+            try await (try _resolve()).settle(await: `await`)
+        }
+        """
+    ),
+    Forwarded(
         "a parameter with no name gets one, so it can be forwarded",
         requirement: "func difference(_: Int, minus _: Int) -> Int",
         proxyMember: """

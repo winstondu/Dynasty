@@ -15,6 +15,7 @@ public protocol LookupService {
     subscript(row row: Int, column: Int) -> Int { get }
     subscript<Key: Hashable>(hashOf key: Key) -> Int { get }
     subscript(_: Bool) -> Bool { get }
+    subscript(await: Character) -> String { get }
     subscript(checked index: Int) -> String { get throws }
     subscript(remote index: Int) -> String { get async throws }
     subscript(typed index: Int) -> Int { get throws(ServiceError) }
@@ -26,6 +27,7 @@ private struct TestLookup: LookupService {
     subscript(row row: Int, column: Int) -> Int { row * 10 + column }
     subscript<Key: Hashable>(hashOf key: Key) -> Int { key.hashValue }
     subscript(_ flag: Bool) -> Bool { !flag }
+    subscript(character: Character) -> String { "awaited \(character)" }
     subscript(checked index: Int) -> String {
         get throws {
             guard index >= 0 else { throw ServiceError.failed }
@@ -45,6 +47,8 @@ private struct TestLookup: LookupService {
 @DyLibInterface
 public protocol ParameterShapeService {
     func value(for: Int) -> Int
+    func value(await: Int) -> Int
+    func settle(await: Bool) async throws -> Int
     func difference(_: Int, minus _: Int) -> Int
     func lazily(_ value: @autoclosure () -> Int, enabled: Bool) -> Int
     func lazilyThrowing(_ value: @autoclosure () throws -> Int) rethrows -> Int
@@ -59,6 +63,8 @@ public protocol ParameterShapeService {
 
 private struct TestParameterShapes: ParameterShapeService {
     func value(for input: Int) -> Int { input + 1 }
+    func value(await input: Int) -> Int { input + 2 }
+    func settle(await flag: Bool) async throws -> Int { flag ? 1 : 0 }
     func difference(_ left: Int, minus right: Int) -> Int { left - right }
     func lazily(_ value: @autoclosure () -> Int, enabled: Bool) -> Int { enabled ? value() : -1 }
     func lazilyThrowing(_ value: @autoclosure () throws -> Int) rethrows -> Int { try value() }
@@ -144,6 +150,13 @@ private final class TestObject: ObjectService {
         let proxy = ParameterShapeServiceLazyProxy { TestParameterShapes() }
         #expect(proxy.value(for: 4) == 5)
         #expect(proxy.difference(9, minus: 2) == 7)
+    }
+
+    @Test func parametersNamedAwaitAreForwarded() async throws {
+        let proxy = ParameterShapeServiceLazyProxy { TestParameterShapes() }
+        #expect(proxy.value(await: 4) == 6)
+        #expect(try await proxy.settle(await: true) == 1)
+        #expect(LookupServiceLazyProxy { TestLookup() }["x" as Character] == "awaited x")
     }
 
     @Test func autoclosureStaysLazy() {
