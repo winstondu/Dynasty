@@ -2,7 +2,8 @@
 //
 // Each case is one protocol requirement and the exact member the proxy must
 // forward it with, so a failure names the requirement that regressed. To cover
-// a new kind of requirement, add one row.
+// a new kind of requirement, add one row. The members are printed through
+// swift-syntax's formatter, which is why a subscript reads `_resolved() [index]`.
 //
 // These check the generated text. `Tests/DynastyProxyTests` compiles the same
 // shapes in Swift 6 mode and calls them, which is what proves they conform.
@@ -152,12 +153,116 @@ private let forwardedRequirements: [Forwarded] = [
         """
     ),
     Forwarded(
+        "nonisolated is kept, so the member can satisfy a requirement of an isolated interface",
+        requirement: "nonisolated var label: String { get }",
+        proxyMember: """
+        nonisolated public var label: String {
+            _resolved().label
+        }
+        """
+    ),
+    Forwarded(
         "a typed-throws getter traps and keeps its error type",
         requirement: "var typedValue: Int { get throws(ServiceError) }",
         proxyMember: """
         public var typedValue: Int {
             get throws(ServiceError) {
                 try _resolved().typedValue
+            }
+        }
+        """
+    ),
+    Forwarded(
+        "a parameter whose only name is a reserved word is forwarded in backticks",
+        requirement: "func value(for: Int) -> Int",
+        proxyMember: """
+        public func value(for: Int) -> Int {
+            _resolved().value(for: `for`)
+        }
+        """
+    ),
+    Forwarded(
+        "a parameter with no name gets one, so it can be forwarded",
+        requirement: "func difference(_: Int, minus _: Int) -> Int",
+        proxyMember: """
+        public func difference(_ _arg0: Int, minus _arg1: Int) -> Int {
+            _resolved().difference(_arg0, minus: _arg1)
+        }
+        """
+    ),
+    Forwarded(
+        "an autoclosure is forwarded by calling it, which keeps it lazy",
+        requirement: "func lazily(_ value: @autoclosure () throws -> Int) rethrows -> Int",
+        proxyMember: """
+        public func lazily(_ value: @autoclosure () throws -> Int) rethrows -> Int {
+            try _resolved().lazily(try value())
+        }
+        """
+    ),
+    Forwarded(
+        "a parameter pack is expanded again",
+        requirement: "func count<each Item>(_ items: repeat each Item) -> Int",
+        proxyMember: """
+        public func count<each Item>(_ items: repeat each Item) -> Int {
+            _resolved().count(repeat each items)
+        }
+        """
+    ),
+    Forwarded(
+        "nonisolated is kept on a method",
+        requirement: "nonisolated func anywhere() -> String",
+        proxyMember: """
+        nonisolated public func anywhere() -> String {
+            _resolved().anywhere()
+        }
+        """
+    ),
+    Forwarded(
+        "a get-only subscript with an unlabelled index",
+        requirement: "subscript(index: Int) -> String { get }",
+        proxyMember: """
+        public subscript(index: Int) -> String {
+            _resolved() [index]
+        }
+        """
+    ),
+    Forwarded(
+        "a subscript labels only the indices that have two names",
+        requirement: "subscript(row row: Int, column: Int, _ flag: Bool) -> Int { get }",
+        proxyMember: """
+        public subscript(row row: Int, column: Int, _ flag: Bool) -> Int {
+            _resolved() [row: row, column, flag]
+        }
+        """
+    ),
+    Forwarded(
+        "a generic subscript keeps its parameters, where clause and attributes",
+        requirement: "@MainActor subscript<Key>(key key: Key) -> Int where Key: Hashable { get }",
+        proxyMember: """
+        @MainActor
+        public subscript <Key>(key key: Key) -> Int where Key: Hashable {
+            _resolved() [key: key]
+        }
+        """
+    ),
+    Forwarded(
+        "a throwing subscript rethrows the load failure",
+        requirement: "subscript(checked index: Int) -> String { get async throws }",
+        proxyMember: """
+        public subscript(checked index: Int) -> String {
+            get async throws {
+                try await (try _resolve()) [checked: index]
+            }
+        }
+        """
+    ),
+    Forwarded(
+        "a typed-throws subscript traps and keeps its error type",
+        requirement: "subscript(typed index: Int) -> Int { get throws(ServiceError) }",
+        proxyMember: """
+        public subscript(typed index: Int) -> Int {
+            get throws(ServiceError) {
+                try _resolved() [typed: index]
             }
         }
         """
@@ -185,7 +290,13 @@ private let rejectedInterfaces: [Rejected] = [
     Rejected(
         "settable properties",
         protocolSource: "public protocol Service { var name: String { get set } }",
-        diagnostic: "requirement 'name': settable property requirements are unsupported"
+        diagnostic: "requirement 'name': settable requirements are unsupported, "
+            + "because a write through the proxy would be lost on a value-type plugin"
+    ),
+    Rejected(
+        "mutating getters",
+        protocolSource: "public protocol Service { var next: Int { mutating get } }",
+        diagnostic: "requirement 'next': mutating getters are unsupported"
     ),
     Rejected(
         "initializers",
@@ -193,9 +304,56 @@ private let rejectedInterfaces: [Rejected] = [
         diagnostic: "requirement 'init': initializer requirements are unsupported"
     ),
     Rejected(
-        "subscripts",
-        protocolSource: "public protocol Service { subscript(index: Int) -> Int { get } }",
-        diagnostic: "requirement 'subscript': subscript requirements are unsupported"
+        "settable subscripts",
+        protocolSource: "public protocol Service { subscript(index: Int) -> Int { get set } }",
+        diagnostic: "requirement 'subscript': settable requirements are unsupported, "
+            + "because a write through the proxy would be lost on a value-type plugin"
+    ),
+    Rejected(
+        "static subscripts",
+        protocolSource: "public protocol Service { static subscript(index: Int) -> Int { get } }",
+        diagnostic: "requirement 'subscript': static requirements are unsupported"
+    ),
+    Rejected(
+        "variadic subscripts",
+        protocolSource: "public protocol Service { subscript(indices: Int...) -> Int { get } }",
+        diagnostic: "requirement 'subscript': variadic parameters cannot be forwarded"
+    ),
+    Rejected(
+        "a method that returns Self",
+        protocolSource: "public protocol Service { func copy() -> Self }",
+        diagnostic: "requirement 'copy': 'Self' is the plugin's own type, which the proxy cannot produce or accept"
+    ),
+    Rejected(
+        "a method that takes Self",
+        protocolSource: "public protocol Service { func matches(_ other: Self) -> Bool }",
+        diagnostic: "requirement 'matches': 'Self' is the plugin's own type, which the proxy cannot produce or accept"
+    ),
+    Rejected(
+        "a property of type Self",
+        protocolSource: "public protocol Service { var parent: Self? { get } }",
+        diagnostic: "requirement 'parent': 'Self' is the plugin's own type, which the proxy cannot produce or accept"
+    ),
+    Rejected(
+        "a subscript that returns Self",
+        protocolSource: "public protocol Service { subscript(index: Int) -> Self { get } }",
+        diagnostic: "requirement 'subscript': 'Self' is the plugin's own type, which the proxy cannot produce or accept"
+    ),
+    Rejected(
+        "requirements inside #if, which a macro cannot evaluate",
+        protocolSource: """
+        public protocol Service {
+            #if DEBUG
+            func debug()
+            #endif
+        }
+        """,
+        diagnostic: "conditional block '#if': a macro cannot tell which requirements a conditional compilation block declares"
+    ),
+    Rejected(
+        "requirements declared by another macro",
+        protocolSource: "public protocol Service { #requirements() }",
+        diagnostic: "macro '#requirements': a macro cannot see the requirements another macro declares"
     ),
     Rejected(
         "associated types",
@@ -213,11 +371,44 @@ private let rejectedInterfaces: [Rejected] = [
         diagnostic: "inherited protocol 'Equatable': a macro cannot see the requirements of an inherited protocol"
     ),
     Rejected(
-        "a class constraint, because the proxy is a struct",
+        "an inherited protocol in a where clause",
+        protocolSource: "public protocol Service where Self: Identifiable { func ping() }",
+        diagnostic: "inherited protocol 'Identifiable': a macro cannot see the requirements of an inherited protocol"
+    ),
+    Rejected(
+        "a class constraint, because a proxy object would not be the plugin object",
         protocolSource: "public protocol Service: AnyObject { func ping() }",
-        diagnostic: "inherited constraint 'AnyObject': the proxy is a struct and cannot satisfy a class or actor constraint"
+        diagnostic: "inherited constraint 'AnyObject': \(notThePluginObject)"
+    ),
+    Rejected(
+        "a class constraint in a where clause",
+        protocolSource: "public protocol Service where Self: AnyObject { func ping() }",
+        diagnostic: "inherited constraint 'AnyObject': \(notThePluginObject)"
+    ),
+    Rejected(
+        "a class-constrained interface with a settable property, for the class constraint first",
+        protocolSource: "public protocol Service: AnyObject { var name: String { get set } }",
+        diagnostics: [
+            "inherited constraint 'AnyObject': \(notThePluginObject)",
+            "requirement 'name': settable requirements are unsupported, "
+                + "because a write through the proxy would be lost on a value-type plugin",
+        ]
+    ),
+    Rejected(
+        "an @objc protocol, which is class-constrained without saying so",
+        protocolSource: "@objc public protocol Service { func ping() }",
+        diagnostic: "attribute '@objc': \(notThePluginObject)"
+    ),
+    Rejected(
+        "an actor constraint",
+        protocolSource: "public protocol Service: Actor { func ping() }",
+        diagnostic: "inherited constraint 'Actor': a proxy would be a different actor from the plugin, "
+            + "with its own identity and isolation"
     ),
 ]
+
+private let notThePluginObject = "a proxy would be a different object from the plugin, "
+    + "so identity (===), weak references and ObjectIdentifier would not refer to it"
 
 // MARK: - Tests
 
@@ -237,10 +428,10 @@ private let rejectedInterfaces: [Rejected] = [
     @Test(arguments: rejectedInterfaces)
     fileprivate func interfaceIsRejectedWithANamedDiagnostic(_ example: Rejected) throws {
         let expansion = try expandInterface("@DyLibInterface \(example.protocolSource)")
-        #expect(expansion.diagnostics == [
-            "@DyLibInterface cannot generate a lazy proxy for \(example.diagnostic). "
-                + "Mark the interface @DyLibInterface(proxy: false) to suppress proxy generation.",
-        ])
+        #expect(expansion.diagnostics == example.diagnostics.map {
+            "@DyLibInterface cannot generate a lazy proxy for \($0). "
+                + "Mark the interface @DyLibInterface(proxy: false) to suppress proxy generation."
+        })
         #expect(expansion.proxy == nil, "No proxy is generated, so the error is the only one the user sees")
         #expect(expansion.spec != nil, "The spec does not depend on the proxy")
     }
@@ -251,6 +442,58 @@ private let rejectedInterfaces: [Rejected] = [
             #expect(expansion.diagnostics == [], "\(example.name)")
             #expect(expansion.proxy == nil)
         }
+    }
+
+    // `@DyLibConnect` builds `instance` by calling `ServiceLazyProxy { ... }`.
+    // When there is no proxy, an unavailable function of that name makes the
+    // connection fail with the reason instead of "cannot find type".
+
+    @Test func proxyFalseLeavesAnUnavailableStandInThatSaysWhatToCallInstead() throws {
+        let expansion = try expandInterface("""
+        @DyLibInterface(proxy: false)
+        public protocol Service { mutating func update() }
+        """)
+        #expect(expansion.diagnostics == [])
+        #expect(expansion.standIn == """
+        @available(*, unavailable, message: "Service has no lazy proxy because it is declared @DyLibInterface(proxy: false). @DyLibConnect needs one to provide 'instance'. Load the plugin with ServicePluginSpec.load(from:), or keep a DyLibLazyPlugin<ServicePluginSpec> and call loadIfNeeded().")
+        public func ServiceLazyProxy(_ resolve: () throws -> any Service) -> any Service {
+            fatalError()
+        }
+        """)
+    }
+
+    @Test func rejectedInterfaceLeavesAStandInThatRepeatsTheFirstReason() throws {
+        let expansion = try expandInterface("""
+        @DyLibInterface
+        public protocol Service {
+            mutating func update()
+            init()
+        }
+        """)
+        #expect(try #require(expansion.standIn).contains(
+            "message: \"Service has no lazy proxy because of requirement 'update': "
+                + "mutating function requirements are unsupported (and 1 more). @DyLibConnect needs one"
+        ))
+    }
+
+    @Test func standInIsAsAvailableAsTheInterface() throws {
+        let expansion = try expandInterface("""
+        @available(macOS 12, iOS 15, *)
+        @DyLibInterface(proxy: false)
+        public protocol Service { func ping() }
+        """)
+        #expect(try #require(expansion.standIn).hasPrefix("""
+        @available(macOS 12, iOS 15, *)
+        @available(*, unavailable, message:
+        """))
+    }
+
+    @Test func supportedInterfaceHasNoStandIn() throws {
+        let expansion = try expandInterface("""
+        @DyLibInterface
+        public protocol Service { func ping() }
+        """)
+        #expect(expansion.standIn == nil)
     }
 
     @Test func plainInterfaceStoresAResolverThatAnyContextCanSet() throws {
@@ -268,7 +511,7 @@ private let rejectedInterfaces: [Rejected] = [
         """)
     }
 
-    @Test(arguments: ["Sendable", "Swift.Sendable", "Sendable & Copyable"])
+    @Test(arguments: ["Sendable", "Swift.Sendable", "Sendable & Copyable", "Sendable & ~Copyable"])
     func sendableInterfaceGetsASendableResolver(_ inherited: String) throws {
         let expansion = try expandInterface("""
         @DyLibInterface
@@ -319,13 +562,17 @@ private struct Forwarded: CustomTestStringConvertible, Sendable {
 private struct Rejected: CustomTestStringConvertible, Sendable {
     let name: String
     let protocolSource: String
-    let diagnostic: String
+    let diagnostics: [String]
     var testDescription: String { name }
 
     init(_ name: String, protocolSource: String, diagnostic: String) {
+        self.init(name, protocolSource: protocolSource, diagnostics: [diagnostic])
+    }
+
+    init(_ name: String, protocolSource: String, diagnostics: [String]) {
         self.name = name
         self.protocolSource = protocolSource
-        self.diagnostic = diagnostic
+        self.diagnostics = diagnostics
     }
 }
 
@@ -333,12 +580,14 @@ private struct Rejected: CustomTestStringConvertible, Sendable {
 private struct InterfaceExpansion {
     let spec: String?
     let proxy: String?
+    /// The unavailable function left in the proxy's place when there is none.
+    let standIn: String?
     let diagnostics: [String]
 
     /// The proxy up to and including its initializer.
     func proxyHeader() throws -> String {
         let proxy = try #require(proxy)
-        let end = try #require(proxy.range(of: "\n\n    private func _resolved()"))
+        let end = try #require(proxy.range(of: "\n\n    nonisolated private func _resolved()"))
         return String(proxy[..<end.lowerBound])
     }
 
@@ -372,6 +621,7 @@ private func expandInterface(_ source: String) throws -> InterfaceExpansion {
     return InterfaceExpansion(
         spec: peers.first { $0.contains("PluginSpec: DyLibPluginSpec") },
         proxy: peers.first { $0.contains("LazyProxy: ") },
+        standIn: peers.first { $0.contains("func ServiceLazyProxy(") },
         diagnostics: context.diagnostics.map(\.message)
     )
 }

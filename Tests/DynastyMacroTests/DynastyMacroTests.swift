@@ -70,7 +70,7 @@ private func assertExpansion(
                     self._resolve = resolve
                 }
 
-                private func _resolved() -> any Animal {
+                nonisolated private func _resolved() -> any Animal {
                     do {
                         return try _resolve()
                     } catch {
@@ -135,7 +135,7 @@ private func assertExpansion(
                     self._resolve = resolve
                 }
 
-                private func _resolved() -> any Service {
+                nonisolated private func _resolved() -> any Service {
                     do {
                         return try _resolve()
                     } catch {
@@ -204,6 +204,11 @@ private func assertExpansion(
                     try DyLibLoader.shared.loadWithHandle(StatefulPluginSpec.self, from: library)
                 }
             }
+
+            @available(*, unavailable, message: "Stateful has no lazy proxy because it is declared @DyLibInterface(proxy: false). @DyLibConnect needs one to provide 'instance'. Load the plugin with StatefulPluginSpec.load(from:), or keep a DyLibLazyPlugin<StatefulPluginSpec> and call loadIfNeeded().")
+            public func StatefulLazyProxy(_ resolve: () throws -> any Stateful) -> any Stateful {
+                fatalError()
+            }
             """
         )
     }
@@ -238,6 +243,11 @@ private func assertExpansion(
                 public static func loadWithHandle(from library: DyLibLibrary) throws -> (instance: any Stateful, handle: DyLibHandle) {
                     try DyLibLoader.shared.loadWithHandle(StatefulPluginSpec.self, from: library)
                 }
+            }
+
+            @available(*, unavailable, message: "Stateful has no lazy proxy because of requirement 'update': mutating function requirements are unsupported. @DyLibConnect needs one to provide 'instance'. Load the plugin with StatefulPluginSpec.load(from:), or keep a DyLibLazyPlugin<StatefulPluginSpec> and call loadIfNeeded().")
+            public func StatefulLazyProxy(_ resolve: () throws -> any Stateful) -> any Stateful {
+                fatalError()
             }
             """,
             diagnostics: [DiagnosticSpec(
@@ -415,7 +425,7 @@ private func assertExpansion(
                     self._resolve = resolve
                 }
 
-                private func _resolved() -> any Animal {
+                nonisolated private func _resolved() -> any Animal {
                     do {
                         return try _resolve()
                     } catch {
