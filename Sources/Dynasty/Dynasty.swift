@@ -299,7 +299,19 @@ public final class DyLibLoader: @unchecked Sendable {
                 as: Int32.self
             )
             guard abiVersion == DyLibABI.current else {
-                // Nothing past `abiVersion` is known for another ABI, so the
+                if abiVersion == 1 {
+                    // ABI 1 is this runtime's own earlier layout (magic,
+                    // abiVersion, box), built by `dyLibMakeEntry`, so what it
+                    // allocated is known: free the header and release the box.
+                    // Nothing past `box` is read.
+                    let box = UnsafeRawPointer(rawHeader).load(
+                        fromByteOffset: MemoryLayout<DyLibEntryHeader>.offset(of: \.box)!,
+                        as: UnsafeMutableRawPointer.self
+                    )
+                    rawHeader.deallocate()
+                    Unmanaged<DyLibPluginEntry>.fromOpaque(box).release()
+                }
+                // Nothing is known about any other ABI's layout, so that
                 // header is neither read further nor freed. Leaking it is the
                 // price of not guessing at a foreign layout.
                 throw DyLibError.abiMismatch(expected: DyLibABI.current, found: abiVersion)

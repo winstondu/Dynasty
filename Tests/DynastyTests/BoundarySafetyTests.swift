@@ -72,9 +72,30 @@ import Testing
         }
     }
 
+    @Test func aRejectedABI1EntryIsReleased() {
+        // The entry's factory captures a marker that only the entry box keeps
+        // alive, so the marker dies exactly when the loader releases the box.
+        abi1Marker.reset()
+
+        _ = try? DyLibLoader().load(ReleasedABI1Plugin.self, from: thisBinary)
+
+        #expect(abi1Marker.wasCreated)
+        #expect(abi1Marker.isAlive == false)
+    }
+
+    @Test func aRejectedNewerABIEntryIsLeftAlone() {
+        // Its layout is unknown, so the loader must not release anything.
+        abi99Marker.reset()
+
+        _ = try? DyLibLoader().load(LeakedABI99Plugin.self, from: thisBinary)
+
+        #expect(abi99Marker.wasCreated)
+        #expect(abi99Marker.isAlive)
+    }
+
     @Test func aHeaderInTheOldLayoutIsNotReadPastItsABIVersion() {
-        // The ABI 1 header ends after its third field, and this one's third
-        // field is not a pointer the host may touch.
+        // The ABI 1 header ends after its third field; the host reads it to
+        // release the box and goes no further.
         #expect(throws: DyLibError.abiMismatch(expected: DyLibABI.current, found: 1)) {
             try DyLibLoader().load(OldLayoutPlugin.self, from: thisBinary)
         }
@@ -139,6 +160,14 @@ private enum PreFingerprintPlugin: GreeterSpec {
     static let symbolName = "dynasty_boundary_test_pre_fingerprint"
 }
 
+private enum ReleasedABI1Plugin: GreeterSpec {
+    static let symbolName = "dynasty_boundary_test_released_abi1"
+}
+
+private enum LeakedABI99Plugin: GreeterSpec {
+    static let symbolName = "dynasty_boundary_test_leaked_abi99"
+}
+
 private enum OldLayoutPlugin: GreeterSpec {
     static let symbolName = "dynasty_boundary_test_old_layout"
 }
@@ -182,13 +211,35 @@ public func boundaryTestPreFingerprintEntry() -> UnsafeMutableRawPointer {
     dyLibMakeEntry(spec: PreFingerprintPlugin.self, factory: { Hello() })
 }
 
+@available(*, deprecated, message: "Stands in for a plugin compiled before ABI 2")
+@_cdecl("dynasty_boundary_test_released_abi1")
+public func boundaryTestReleasedABI1Entry() -> UnsafeMutableRawPointer {
+    let marker = abi1Marker.make()
+    return dyLibMakeEntry(spec: ReleasedABI1Plugin.self, factory: { _ = marker; return Hello() })
+}
+
+@_cdecl("dynasty_boundary_test_leaked_abi99")
+public func boundaryTestLeakedABI99Entry() -> UnsafeMutableRawPointer {
+    let marker = abi99Marker.make()
+    return dyLibMakeEntry(
+        spec: LeakedABI99Plugin.self,
+        abiVersion: 99,
+        interfaceFingerprint: fingerprintToday,
+        factory: { _ = marker; return Hello() }
+    )
+}
+
 @_cdecl("dynasty_boundary_test_old_layout")
 public func boundaryTestOldLayoutEntry() -> UnsafeMutableRawPointer {
-    // magic, abiVersion, box: sixteen bytes, as ABI 1 laid them out.
+    // magic, abiVersion, box: sixteen bytes, as ABI 1 laid them out. The box
+    // is real because the loader releases it; nothing follows the header.
+    let box = Unmanaged.passRetained(
+        DyLibPluginEntry(specType: OldLayoutPlugin.self, makeInstance: { Hello() })
+    ).toOpaque()
     let header = UnsafeMutableRawPointer.allocate(byteCount: 16, alignment: 8)
     header.storeBytes(of: DyLibEntryHeader.expectedMagic, toByteOffset: 0, as: UInt32.self)
     header.storeBytes(of: 1, toByteOffset: 4, as: Int32.self)
-    header.storeBytes(of: 0xDEAD_BEEF, toByteOffset: 8, as: UInt.self)
+    header.storeBytes(of: box, toByteOffset: 8, as: UnsafeMutableRawPointer.self)
     return header
 }
 
@@ -204,6 +255,37 @@ public struct ExportedBadge: Badge {
 }
 
 private let staleFactoryCalls = CallCounter()
+private let abi1Marker = MarkerProbe()
+private let abi99Marker = MarkerProbe()
+
+private final class Marker {}
+
+/// Hands an entry a marker object and watches it weakly, so a test can tell
+/// whether whatever the entry's factory captured was released.
+private final class MarkerProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var marker: Marker?
+    private var created = false
+
+    var wasCreated: Bool { lock.withLock { created } }
+    var isAlive: Bool { lock.withLock { marker != nil } }
+
+    func make() -> Marker {
+        let made = Marker()
+        lock.withLock {
+            marker = made
+            created = true
+        }
+        return made
+    }
+
+    func reset() {
+        lock.withLock {
+            marker = nil
+            created = false
+        }
+    }
+}
 
 private final class CallCounter: @unchecked Sendable {
     private let lock = NSLock()
