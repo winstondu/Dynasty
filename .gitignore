@@ -3,3 +3,4 @@
 Examples/**/Package.resolved
 .DS_Store
 xcuserdata/
+*.xcuserstate
