@@ -66,13 +66,11 @@ echo "== compile-fail: non-conforming logger type"
 if swift build --package-path "$HERE/CompileFail" >"$DIST/cf.out" 2>&1; then
     bad "compile-fail: logger: NotALogger.self compiled"
 else
+    # Some toolchains color diagnostics even when writing to a file.
+    perl -pi -e 's/\e\[[0-9;]*m//g' "$DIST/cf.out"
     grep -E "error:" "$DIST/cf.out" | grep -v "^error: fatalError" | head -3 | sed 's/^/  | /'
-    if grep -qE "cannot convert value of type 'NotALogger.Type'" "$DIST/cf.out"; then
+    if grep -qE "Bad\.swift:[0-9]+:[0-9]+: error: cannot convert value of type 'NotALogger\.Type' to expected argument type '[^']*DyLibLoadLogger\.Type'" "$DIST/cf.out"; then
         pass "compile-fail: rejected with a type error"
-    elif grep -qE "Assertion failed|Please submit a bug report" "$DIST/cf.out"; then
-        # Swift 6.4 beta asserts in SILGen on any type error inside a @DyLibConnect
-        # member expansion (dependencies: has the same crash at ad55dba).
-        echo "WARN compile-fail: rejected, but by a compiler crash, not a diagnostic"
     else
         bad "compile-fail: failed for an unrelated reason"
     fi
