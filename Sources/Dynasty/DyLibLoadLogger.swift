@@ -6,16 +6,19 @@ import Foundation
 /// Cache hits never produce events; a failed load produces one and the next
 /// call retries, so every attempt is visible. No lock is held during a
 /// callback. `willLoad` runs while the connection is still loading, so using
-/// the connection from it throws `DyLibError.reentrantLoad`; by the time
-/// `didLoad` runs the outcome is published and the connection is usable.
+/// the connection from it throws `DyLibError.reentrantLoad`. By the time
+/// `didLoad` runs the outcome is published: after a success the connection
+/// returns the instance; after a failure it throws that failure instead of
+/// starting another load.
 public protocol DyLibLoadLogger {
     /// Called immediately before `dlopen` of the connection's image begins.
     static func willLoad(_ event: DyLibLoadStart)
     /// Called after the load finishes, on success and on failure. A failure is
     /// reported here before a non-throwing proxy requirement traps on it.
     static func didLoad(_ event: DyLibLoadResult)
-    /// Called once, on the main thread, when it has waited several seconds for
-    /// a load that another thread started. The usual cause is a plugin
+    /// Called on the main thread, at most once per call to the connection,
+    /// when that call has waited several seconds for a load that another
+    /// thread started (or for its retries). The usual cause is a plugin
     /// initializer that is blocked on the main thread (for example in
     /// `DispatchQueue.main.sync`), which is a deadlock the loader cannot
     /// detect or break. The wait continues after this call.

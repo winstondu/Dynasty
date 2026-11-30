@@ -257,8 +257,8 @@ enum DogPlugin {}
 - `didLoad` fires on success and on failure, so a load that is about to trap a non-throwing proxy requirement is logged first. `willLoad` is optional and defaults to a no-op.
 - `duration` is in seconds on the monotonic uptime clock, from the first call to a usable instance, covering `dlopen` of the image and its dependencies, the symbol lookup, header validation, and the factory call.
 - Leave `logger:` out and nothing is logged; the connection expands exactly as before and reads no clock. There is no global logger, so two connections can log differently.
-- No lock is held during a callback. In `didLoad` the outcome is already published, so a logger may use the connection. In `willLoad` the connection is still loading, so using it throws `reentrantLoad`.
-- `didStall` is optional. It is called once, on the main thread, when it has waited more than three seconds for a load another thread started. That usually means the plugin's `init()` is blocked on the main thread, which is a deadlock:
+- No lock is held during a callback. In `willLoad` the connection is still loading, so using it throws `reentrantLoad`. In `didLoad` the outcome is already published: after a success, using the connection returns the loaded instance; after a failure, it throws that same failure rather than starting another load (the next call made outside the logger retries).
+- `didStall` is optional. It is called on the main thread, at most once per call to the connection, when that call has waited more than three seconds for a load another thread started, however many retries it waits through. That usually means the plugin's `init()` is blocked on the main thread, which is a deadlock. The wait continues after `didStall` returns, and a `didStall` that itself uses other connections is fine:
 
   ```swift
   static func didStall(_ event: DyLibLoadStall) {
