@@ -93,8 +93,9 @@ public func dyLibMakeEntry<S: DyLibPluginSpec>(
 
 /// The ABI 1 entry builder. Plugins compiled before ABI 2 still call this
 /// symbol, so it stays and reports the ABI they were built for; the host then
-/// rejects them with `abiMismatch`.
-@available(*, deprecated, message: "Rebuild the plugin: @DyLibExport now passes the ABI version and interface fingerprint it was compiled with")
+/// rejects them with `abiMismatch`. New code that calls it, such as an entry
+/// point written by hand, is rejected the same way.
+@available(*, deprecated, message: "An entry built with this reports ABI 1 and every current loader refuses it with abiMismatch. Use @DyLibExport; an entry written by hand calls dyLibMakeEntry(spec:abiVersion:interfaceFingerprint:factory:) with abiVersion: 2 as a literal (not DyLibABI.current) and interfaceFingerprint: <Spec>.interfaceFingerprint")
 public func dyLibMakeEntry<S: DyLibPluginSpec>(
     spec: S.Type,
     factory: @escaping () -> S.Interface

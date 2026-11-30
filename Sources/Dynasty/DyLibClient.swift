@@ -60,6 +60,8 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     internal var honorsPreviewOverride = DyLibOverrides.isRunningForPreviews
     private let interfaceName = String(describing: S.Interface.self)
     private let tracker = DyLibLoadTracker.shared
+    /// Failures whose `didLoad` is running, by the thread reporting them.
+    private var failuresBeingReported: [DyLibLoadTracker.ThreadID: DyLibError] = [:]
     /// How long the main thread may wait for another thread's load before the
     /// logger's `didStall` is called.
     internal var stallThreshold: TimeInterval = 3
@@ -172,6 +174,11 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         let thread = DyLibLoadTracker.currentThread
         var waitedForLoad = false
         var waitedForReport = false
+        // A stall is reported at most once per call, timed from the start of
+        // the call however many loads it waits through.
+        var stall = logger != nil && Thread.isMainThread
+            ? StallWatch(threshold: stallThreshold)
+            : nil
 
         condition.lock()
         let failuresOnArrival = failureCount
@@ -187,6 +194,13 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
                     condition.unlock()
                     DyLibOverrides.noteRead()
                     return instance as! S.Interface
+                }
+                // This thread is in `didLoad` reporting this connection's
+                // failure. Another load here would report another failure to
+                // the same logger, without end.
+                if let failure = failuresBeingReported[thread] {
+                    condition.unlock()
+                    throw failure
                 }
                 if policy == .reuse, let scopedFailure {
                     condition.unlock()
@@ -218,9 +232,22 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
                     condition.unlock()
                     throw DyLibError.reentrantLoad(chain: cycle)
                 }
-                waitForLoader()
+                let stalled = waitForLoader(stall: &stall)
+                // The wait is unregistered before a logger runs, so a logger
+                // that waits on another connection cannot overwrite it. The
+                // next pass of the loop registers it again, checking for a
+                // cycle formed in the meantime.
                 tracker.endWaiting(on: thread)
                 waitedForLoad = true
+                if let waited = stalled, let logger {
+                    condition.unlock()
+                    logger.didStall(DyLibLoadStall(
+                        interface: interfaceName,
+                        path: library().path,
+                        waited: waited
+                    ))
+                    condition.lock()
+                }
             }
         }
     }
@@ -245,6 +272,19 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         let readsBefore = DyLibOverrides.readsOnThisThread
         let result = Result { try loadOperation(library) }
         let scope = DyLibOverrides.readsOnThisThread == readsBefore ? nil : scope
+        let failure: DyLibError?
+        if case .failure(let error as DyLibError) = result {
+            failure = error
+        } else {
+            failure = nil
+        }
+        // Errors that are not `DyLibError` come only from test seams and
+        // are not reported.
+        let reports: Bool
+        switch result {
+        case .success: reports = logger != nil
+        case .failure: reports = logger != nil && failure != nil
+        }
 
         var reportsFailure = false
         condition.lock()
@@ -260,39 +300,35 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
             case .failure(let error):
                 lastFailure = error
                 failureCount &+= 1
-                if logger != nil, error is DyLibError {
+                if reports {
+                    // Other threads wait for this report before acting on
+                    // the failure.
                     failureReporters.append(thread)
                     reportsFailure = true
                 }
             }
         }
+        if reports, let failure {
+            // This thread, while it reports the failure, gets the failure
+            // back from the connection instead of loading again.
+            failuresBeingReported[thread] = failure
+        }
         tracker.endLoading(connection, on: thread)
         condition.broadcast()
         condition.unlock()
 
-        if let logger {
-            switch result {
-            case .success:
-                logger.didLoad(DyLibLoadResult(
-                    interface: interfaceName,
-                    path: library.path,
-                    duration: Self.seconds(since: start),
-                    error: nil
-                ))
-            case .failure(let error as DyLibError):
-                logger.didLoad(DyLibLoadResult(
-                    interface: interfaceName,
-                    path: library.path,
-                    duration: Self.seconds(since: start),
-                    error: error
-                ))
-            case .failure:
-                break
-            }
+        if reports, let logger {
+            logger.didLoad(DyLibLoadResult(
+                interface: interfaceName,
+                path: library.path,
+                duration: Self.seconds(since: start),
+                error: failure
+            ))
         }
-        if reportsFailure {
+        if reports, failure != nil {
             condition.withLock {
-                if let index = failureReporters.lastIndex(of: thread) {
+                failuresBeingReported[thread] = nil
+                if reportsFailure, let index = failureReporters.lastIndex(of: thread) {
                     failureReporters.remove(at: index)
                 }
                 condition.broadcast()
@@ -318,11 +354,16 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         return true
     }
 
-    /// Waits, with the lock held on entry and exit, until the loading thread
-    /// publishes an outcome. The loading thread runs at no less than this
-    /// thread's quality of service meanwhile, so a preload started at a low
-    /// priority does not hold back a first use on the main thread.
-    private func waitForLoader() {
+    /// Waits, with the lock held on entry and exit, until woken. The loading
+    /// thread runs at no less than this thread's quality of service
+    /// meanwhile, so a preload started at a low priority does not hold back a
+    /// first use on the main thread.
+    ///
+    /// When a main thread's wait in this call passes `stallThreshold` while
+    /// the load is still running, returns the time waited so the caller can
+    /// report it, once: the loader cannot tell a slow load from a plugin
+    /// initializer that is itself blocked on the main thread.
+    private func waitForLoader(stall: inout StallWatch?) -> TimeInterval? {
         let boost = loaderThread.flatMap { loader -> pthread_override_t? in
             let qos = qos_class_self()
             return qos == QOS_CLASS_UNSPECIFIED ? nil : pthread_override_qos_class_start_np(loader, qos, 0)
@@ -330,31 +371,26 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         defer {
             if let boost { pthread_override_qos_class_end_np(boost) }
         }
-        waitForLoaderOutcome()
+        guard let watch = stall else {
+            condition.wait()
+            return nil
+        }
+        if condition.wait(until: watch.deadline) {
+            return nil
+        }
+        guard case .loading = state else { return nil }
+        stall = nil
+        return Self.seconds(since: watch.start)
     }
 
-    /// A main thread that waits past `stallThreshold` is reported once: the
-    /// loader cannot tell a slow load from a plugin initializer that is
-    /// itself blocked on the main thread.
-    private func waitForLoaderOutcome() {
-        guard let logger, Thread.isMainThread else {
-            condition.wait()
-            return
-        }
-        let start = DispatchTime.now().uptimeNanoseconds
-        if condition.wait(until: Date().addingTimeInterval(stallThreshold)) {
-            return
-        }
-        guard case .loading = state else { return }
-        condition.unlock()
-        logger.didStall(DyLibLoadStall(
-            interface: interfaceName,
-            path: library().path,
-            waited: Self.seconds(since: start)
-        ))
-        condition.lock()
-        if case .loading = state {
-            condition.wait()
+    /// The stall deadline of one `loadIfNeeded` call on the main thread.
+    private struct StallWatch {
+        let start: UInt64
+        let deadline: Date
+
+        init(threshold: TimeInterval) {
+            start = DispatchTime.now().uptimeNanoseconds
+            deadline = Date().addingTimeInterval(threshold)
         }
     }
 

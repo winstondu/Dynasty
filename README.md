@@ -8,7 +8,7 @@ Type-safe plugins for Swift on iOS and macOS: ship feature code as embedded dyna
 
 ![A binary being loaded dynamically from storage into memory](res/sc_5.jpeg)
 
-**Platforms:** iOS 13+ · macOS 10.15+ · Swift 6 toolchain (`swift-tools-version: 6.0`)
+**Platforms:** iOS 13+ · macOS 10.15+ · tvOS 13+ · visionOS 1+ · Swift 6 toolchain (`swift-tools-version: 6.0`)
 
 ```swift
 @DyLibConnect(Animal.self, framework: "AnimalImplementation")
@@ -121,7 +121,9 @@ Every entry point returns a pointer to a fixed, C-layout header. The host reads 
 
 1. **Symbol present.** `dlsym` on the target image only (`RTLD_FIRST`) must find the derived entry symbol, or the load fails with `symbolNotFound`. This is how version bumps fail loudly.
 2. **Magic.** The header's first field must be `0x44594C42` ("DYLB"), or the load fails with `invalidEntry`. The pointer is *not* freed, because the runtime did not allocate it.
-3. **ABI version.** The header's second field is the entry ABI the plugin was compiled for. It must equal the host runtime's `DyLibABI.current` (now `2`), or the load fails with `abiMismatch` and nothing else in the header is read. A plugin built with a Dynasty from before ABI 2 fails here, so rebuild plugins when you update Dynasty.
+3. **ABI version.** The header's second field is the entry ABI the plugin was compiled for. It must equal the host runtime's `DyLibABI.current` (now `2`), or the load fails with `abiMismatch`. For ABI 1, this runtime's own earlier layout (magic, ABI version, box), the host reads the box pointer, frees the header and releases the box, and reads nothing past it. A header for any other ABI is neither read further nor freed: its layout is unknown, so it is leaked rather than guessed at. A plugin built with a Dynasty from before ABI 2 fails here.
+
+**Updating Dynasty means rebuilding everything that links it:** the host, every interface module, and every plugin, together. Only plugins are checked at load time. Nothing compares the Dynasty a host or interface module was built against with the `libDynasty` it runs with, and Dynasty is not built for library evolution, so swapping in a newer `libDynasty` under an older host can crash the host outright instead of failing a check.
 4. **Interface fingerprint.** The header carries a hash of the protocol body the plugin was compiled against. It must equal `AnimalPluginSpec.interfaceFingerprint` in the loaded interface module, or the load fails with `interfaceMismatch` before any plugin instance is created.
 5. **Spec identity.** `ObjectIdentifier(entry.specType) == ObjectIdentifier(AnimalPluginSpec.self)`, or the load fails with `specTypeMismatch`. This catches a wrong-spec entry *and* a statically duplicated interface module (see [the golden rule](#the-golden-rule-one-copy-of-every-shared-module)).
 6. **Cast.** The factory's value must cast to `any Animal`.
@@ -138,7 +140,7 @@ Rebuild the plugin against the current interface.
 
 What the fingerprint covers, and what it cannot:
 
-- **Covered:** the protocol's name, its attributes (`@MainActor`, `@objc`, `@available`; not `@DyLibInterface` itself), its inheritance clause, its `where` clause, and every member in declaration order with the member's own attributes. Comments and whitespace do not count. Any other edit changes the fingerprint, including ones that happen to be ABI-compatible, such as renaming a parameter's internal name.
+- **Covered:** the protocol's name, its attributes (`@MainActor`, `@objc`, `@available`; not `@DyLibInterface` itself), its primary associated types (`protocol Store<Element>`), its inheritance clause, its `where` clause, and every member in declaration order with the member's own attributes. Comments and whitespace do not count. Any other edit changes the fingerprint, including ones that happen to be ABI-compatible, such as renaming a parameter's internal name.
 - **Not covered:** anything outside the protocol's own source. A macro cannot see the layout of a type that a requirement mentions or the requirements of an inherited protocol, so changing those still needs a rebuild that nothing enforces. Members inside an `#if` in the protocol body hash the same whichever branch compiles.
 - **Compared:** the plugin against the interface module that is loaded. A host executable is not checked against the interface module it ships with; build those together.
 - **Handwritten specs** that conform to `DyLibPluginSpec` directly report `0` on both sides unless they implement `interfaceFingerprint`.
@@ -195,6 +197,20 @@ Steve Dao's DyLibRuntimeLoader, which Dynasty is based on, mimicked the 2016 sta
 
 ## Usage patterns
 
+**Plugins for a global-actor interface.** The factory that `@DyLibExport` generates calls `init()` on whichever thread loads the plugin, outside any actor, so that initializer must be nonisolated. A type that conforms to a `@MainActor` interface in its declaration infers `@MainActor` for its members, `init()` included, and a plain `public init() {}` then fails to compile with "call to main actor-isolated initializer 'init()' in a synchronous nonisolated context", reported inside the expansion. The macro cannot see the interface's isolation, so it does not diagnose this itself; the two lines of the expansion that the compiler prints above that error say why and what to write. Declare the initializer `nonisolated public init()`. The requirements still run on the interface's actor.
+
+```swift
+@DyLibInterface
+@MainActor
+public protocol Screen { func title() -> String }
+
+@DyLibExport(Screen.self)
+public struct Home: Screen {
+    nonisolated public init() {}
+    public func title() -> String { "Home" }
+}
+```
+
 **Plugins that load plugins.** A connection works anywhere, including inside a plugin. The demo's `Cat` and `Dog` each lazily load a `Trick` plugin only when they speak (`Mouse` uses none):
 
 ```swift
@@ -230,7 +246,7 @@ let dog = try AnimalPluginSpec.load(from: DyLibLibrary(
 
 **What a proxy carries over.** Attributes on a requirement (`@MainActor`, `@available`, `@discardableResult`) are copied to the forwarding member, and `@available` on the protocol is copied to the generated spec and proxy. A `Sendable` interface gets a `Sendable` proxy, and a global-actor interface (`@MainActor public protocol`) gets a proxy that a connection can still create from any context. A `nonisolated` requirement of such an interface stays `nonisolated` on the proxy.
 
-**What a proxy can forward.** Methods, get-only properties and get-only subscripts, with any mix of `async`, `throws`, typed throws and `rethrows`, generics and parameter packs. Subscript indices keep their labels. Parameters that cannot be passed on by name are handled too: `inout`, `@autoclosure` (still evaluated lazily, by the plugin), a parameter with no name (`_: Int`), and one whose only name is a reserved word (`for: Int`, `await: Int`).
+**What a proxy can forward.** Methods, get-only properties and get-only subscripts, with any mix of `async`, `throws`, typed throws and `rethrows`, and generics. Methods can also take parameter packs (`func count<each Item>(_ items: repeat each Item)`). A subscript with a parameter pack is not a shape to use: the macro emits its forwarder, but the Swift 6.4 beta compiler crashes on that forwarder, as it does on the same forwarder written by hand, so an interface with one does not build. Subscript indices keep their labels. Parameters that cannot be passed on by name are handled too: `inout`, `@autoclosure` (still evaluated lazily, by the plugin), a parameter with no name (`_: Int`), and one whose only name is a reserved word (`for: Int`, `await: Int`).
 
 **Proxy-less interfaces.** A lazy proxy cannot be generated for an interface that has any of these, and the macro names the one it found:
 
@@ -269,8 +285,8 @@ enum DogPlugin {}
 - `didLoad` fires on success and on failure, so a load that is about to trap a non-throwing proxy requirement, or to be answered by the connection's fallback, is logged first. A thread that was waiting for the failed load gets the fallback once `didLoad` has returned, so `didLoad` must not wait for such a thread; one that does delays it for a few seconds. `willLoad` is optional and defaults to a no-op.
 - `duration` is in seconds on the monotonic uptime clock, from the first call to a usable instance, covering `dlopen` of the image and its dependencies, the symbol lookup, header validation, and the factory call.
 - Leave `logger:` out and nothing is logged; the connection expands exactly as before and reads no clock. There is no global logger, so two connections can log differently.
-- No lock is held during a callback. In `didLoad` the outcome is already published, so a logger may use the connection. In `willLoad` the connection is still loading, so using it throws `reentrantLoad`.
-- `didStall` is optional. It is called once, on the main thread, when it has waited more than three seconds for a load another thread started. That usually means the plugin's `init()` is blocked on the main thread, which is a deadlock:
+- No lock is held during a callback. In `willLoad` the connection is still loading, so using it throws `reentrantLoad`. In `didLoad` the outcome is already published: after a success, using the connection returns the loaded instance; after a failure, it throws that same failure rather than starting another load, and `instance` on a connection with a fallback gets the fallback (the next call made outside the logger retries).
+- `didStall` is optional. It is called on the main thread, at most once per call to the connection, when that call has waited more than three seconds for a load another thread started, however many retries it waits through. That usually means the plugin's `init()` is blocked on the main thread, which is a deadlock. The wait continues after `didStall` returns, and a `didStall` that itself uses other connections is fine:
 
   ```swift
   static func didStall(_ event: DyLibLoadStall) {
@@ -485,11 +501,14 @@ DYLIB_DEV=1 swift test
 
 `DYLIB_DEV=1` adds test targets, test-only dependencies, and unsafe linker flags only for maintainers, keeping them out of consumers' dependency resolution.
 
-Two harnesses build separate packages into real dylibs and run a host against them:
+Four harnesses check what `swift test` cannot hold. The boundary and logger harnesses build separate packages into real dylibs and run a host against them; the proxy and export harnesses build code that must not compile and check the compiler's errors:
 
 ```sh
-Tests/BoundaryHarness/run.sh   # a stale plugin and a pre-ABI-2 plugin are refused, not called
+Tests/BoundaryHarness/run.sh   # stale plugins (older members, older where clause) and a pre-ABI-2 plugin are refused, not called
+                               # (pass `release` to build everything with -c release; the default is debug)
 Tests/LoggerHarness/run.sh     # load logging across a host and its plugins
+Tests/ProxyHarness/run.sh      # connecting to an interface without a proxy fails with an error that says why
+Tests/ExportHarness/run.sh     # a plugin for a @MainActor interface with a plain init() fails, and the output names the fix
 ```
 
 ### Differences from DyLibRuntimeLoader

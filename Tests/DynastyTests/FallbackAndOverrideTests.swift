@@ -271,6 +271,26 @@ import Testing
             try greeter.loadIfNeeded()
         }
     }
+
+    @Test func aLoggerUsingTheConnectionAfterAFailedLoadGetsTheFallbackWithoutAnotherLoad() throws {
+        let attempts = Counter()
+        let greeter = DyLibLazyPlugin<GreeterSpec>(
+            logger: ResolvesInDidLoad.self,
+            path: "resolves-in-did-load",
+            fallback: { Standby() },
+            loadOperation: {
+                _ = attempts.increment()
+                throw missing
+            }
+        )
+        ResolvesInDidLoad.connection.value = greeter
+
+        #expect(throws: missing) { try greeter.loadIfNeeded() }
+
+        #expect(attempts.current == 1, "the logger's use started another load")
+        #expect(ResolvesInDidLoad.greetings.all == ["standby"])
+        #expect(ResolvesInDidLoad.failures.all == [missing])
+    }
 }
 
 @Suite struct OverrideTests {
@@ -688,6 +708,20 @@ private enum WaitsForTheOtherThread: DyLibLoadLogger {
 
     static func didLoad(_ event: DyLibLoadResult) {
         _ = answered.wait(timeout: .now() + 10)
+    }
+}
+
+/// Uses its connection's `resolve()` from `didLoad`, as `instance` would.
+private enum ResolvesInDidLoad: DyLibLoadLogger {
+    static let connection = Late<DyLibLazyPlugin<GreeterSpec>>()
+    static let greetings = Collected<String>()
+    static let failures = Collected<DyLibError>()
+
+    static func didLoad(_ event: DyLibLoadResult) {
+        if let error = event.error { failures.append(error) }
+        if let greeter = try? connection.value.resolve() {
+            greetings.append(greeter.greet())
+        }
     }
 }
 

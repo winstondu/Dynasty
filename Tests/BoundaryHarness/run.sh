@@ -12,18 +12,26 @@
 # The host, the interface module, and Dynasty are all current, and there is
 # one copy of each, so nothing the stale plugin resolves at load time can
 # tell the host it is stale. Only what was compiled into it can.
+#
+# Usage: run.sh [debug|release]   (default: debug)
 set -uo pipefail
 
+CONFIG="${1:-debug}"
+case "$CONFIG" in
+    debug|release) ;;
+    *) echo "usage: $0 [debug|release]"; exit 2 ;;
+esac
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DIST="$HERE/.dist"
+DIST="$HERE/.dist-$CONFIG"
 fail=0
 pass() { echo "PASS $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 
 build() {
-    swift build -c debug "$@" >/dev/null 2>"$DIST.err" || { cat "$DIST.err"; echo "build failed: $*"; exit 2; }
+    swift build -c "$CONFIG" "$@" >/dev/null 2>"$DIST.err" || { cat "$DIST.err"; echo "build failed: $*"; exit 2; }
 }
-bin() { swift build -c debug --show-bin-path "$@"; }
+bin() { swift build -c "$CONFIG" --show-bin-path "$@"; }
 
 CURRENT=(--package-path "$HERE/GreeterPlugin")
 LAST_RELEASE=(
@@ -74,15 +82,20 @@ grep -Fxq "PreABI2GreeterPlugin: refused: abiMismatch(expected: 2, found: 1)" "$
     || bad "the pre-ABI-2 plugin was not refused with abiMismatch"
 
 # The stale plugin must carry its own copy of the old fingerprint instead of
-# importing the getter from the interface module it meets at load time.
+# importing the getter from the interface module it meets at load time. A
+# debug build keeps the emitted-into-client getter as a symbol of its own; a
+# release build may inline it into the entry point and drop the symbol, which
+# is just as good as long as nothing imports it.
 GETTER="PluginSpecO20interfaceFingerprint" # from the mangled GreeterPluginSpec.interfaceFingerprint
 if nm -u "$DIST/libStaleGreeterPlugin.dylib" | grep -q "$GETTER"; then
     bad "the plugin imports GreeterPluginSpec.interfaceFingerprint"
 elif nm -U "$DIST/libStaleGreeterPlugin.dylib" | grep -q "$GETTER"; then
     pass "the plugin defines its own copy of GreeterPluginSpec.interfaceFingerprint"
+elif [ "$CONFIG" = release ]; then
+    pass "the plugin does not import GreeterPluginSpec.interfaceFingerprint (inlined in release)"
 else
-    bad "GreeterPluginSpec.interfaceFingerprint is not in the plugin (was it inlined? update this check)"
+    bad "GreeterPluginSpec.interfaceFingerprint is neither imported nor defined in a debug build (update this check)"
 fi
 
-[ $fail -eq 0 ] && echo "HARNESS: ALL PASSED" || echo "HARNESS: FAILURES"
+[ $fail -eq 0 ] && echo "HARNESS ($CONFIG): ALL PASSED" || echo "HARNESS ($CONFIG): FAILURES"
 exit $fail

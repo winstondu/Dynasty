@@ -15,6 +15,6 @@ public macro DyLibConnect(
     framework: String,
     dependencies: [Any.Type] = [],
     bundle: Bundle? = nil,
-    logger: Any.Type? = nil,
+    logger: (any DyLibLoadLogger.Type)? = nil,
     fallback: Any.Type? = nil
 ) = #externalMacro(module: "DynastyMacros", type: "DyLibConnectMacro")
