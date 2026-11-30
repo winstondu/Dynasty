@@ -109,6 +109,9 @@ public enum DyLibError: Error, Equatable {
     case specTypeMismatch(expected: String, found: String)
     case dependencyCycle(path: [String])
     case notLoaded(path: String)
+    /// A first load would have had to wait for itself. `chain` lists the
+    /// interfaces involved, starting and ending with the same one.
+    case reentrantLoad(chain: [String])
 }
 
 extension DyLibError: LocalizedError {
@@ -128,6 +131,8 @@ extension DyLibError: LocalizedError {
             return "Dynamic library dependency cycle: \(path.joined(separator: " -> "))"
         case .notLoaded(let path):
             return "Dynamic library is not loaded: \(path)"
+        case .reentrantLoad(let chain):
+            return "Re-entrant plugin load: \(chain.joined(separator: " -> ")). A plugin's initializer or a load logger used a connection that was still loading."
         }
     }
 }
