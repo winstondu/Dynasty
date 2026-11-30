@@ -12,11 +12,28 @@ import Foundation
 /// `withOverride` or `overrideForPreviews`, answers before any load is tried.
 /// A fallback answers `resolve()`, which is what a connection's `instance`
 /// calls, once a load has failed.
+///
+/// A load whose plugin code used another connection's scoped override gives a
+/// plugin built from that override. Its outcome is kept for the override's
+/// scope only: see `withOverride`.
 public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     private enum State {
         case idle
         case loading
         case loaded(S.Interface)
+    }
+
+    /// What a caller does with the failure of an earlier load.
+    private enum FailurePolicy {
+        /// Loads again, also after waiting for a load that failed.
+        case retry
+        /// Loads again after a failure it finds, but takes the failure of a
+        /// load it waited for as its own result.
+        case retryUnlessWaited
+        /// Rethrows the failure without loading, so that a connection living
+        /// on its fallback does not reopen the image, and call the logger, on
+        /// every use.
+        case reuse
     }
 
     private let condition = NSCondition()
@@ -30,6 +47,14 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     private var fallbackMakers: Set<DyLibLoadTracker.ThreadID> = []
     /// The error of the most recent load, cleared by a load that succeeds.
     private var lastFailure: (any Error)?
+    /// How many loads have failed. A thread that waited for a load compares
+    /// this with what it read on arrival to learn whether that load failed.
+    private var failureCount = 0
+    /// Threads whose logger is being told about a failed load, one entry per
+    /// call in progress.
+    private var failureReporters: [DyLibLoadTracker.ThreadID] = []
+    /// The thread performing the load while the state is `.loading`.
+    private var loaderThread: pthread_t?
     private var previewOverride: S.Interface?
     /// Whether `overrideForPreviews` has any effect in this process.
     internal var honorsPreviewOverride = DyLibOverrides.isRunningForPreviews
@@ -72,10 +97,11 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// tries again, and a failure is always thrown, fallback or not. An
     /// override is returned as it is, without loading anything.
     public func loadIfNeeded() throws -> S.Interface {
-        if let override = activeOverride {
+        let overrides = DyLibOverrides.current
+        if let override = activeOverride(in: overrides) {
             return override
         }
-        return try loadPlugin(retryingFailure: true)
+        return try loadPlugin(.retry, in: overrides.scope)
     }
 
     /// What a connection's `instance` forwards to: the override if one is
@@ -87,16 +113,17 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// `loadIfNeeded()` succeeds. A use that would have thrown
     /// `DyLibError.reentrantLoad` gets the fallback as well.
     public func resolve() throws -> S.Interface {
-        if let override = activeOverride {
+        let overrides = DyLibOverrides.current
+        if let override = activeOverride(in: overrides) {
             return override
         }
         guard let makeFallback else {
-            return try loadPlugin(retryingFailure: true)
+            return try loadPlugin(.retry, in: overrides.scope)
         }
         do {
-            return try loadPlugin(retryingFailure: false)
+            return try loadPlugin(.reuse, in: overrides.scope)
         } catch {
-            return fallbackInstance(makeFallback)
+            return fallbackInstance(makeFallback, in: overrides.scope)
         }
     }
 
@@ -107,39 +134,47 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// It is the same load a first use performs: a use that arrives while it
     /// runs waits for it and shares its result, and the logger hears about it
     /// once. Like `loadIfNeeded()` it throws when the load fails, fallback or
-    /// not, and tries again when called after a failure.
+    /// not, and tries again when called after a failure. Preloads that are
+    /// waiting for the same load when it fails all throw its error; none of
+    /// them loads again.
     ///
-    /// Under an override nothing is loaded and this returns at once. A load
-    /// cannot be abandoned halfway, so cancelling the calling task does not
-    /// stop it; `preload()` returns when the load is over.
+    /// Under an override nothing is loaded and this returns at once. The
+    /// overrides of other connections that are in effect for the caller are
+    /// in effect for the load as well, so a plugin whose `init()` uses an
+    /// overridden connection gets the override, as it would on a first use.
+    /// A load cannot be abandoned halfway, so cancelling the calling task
+    /// does not stop it; `preload()` returns when the load is over.
     public func preload() async throws {
-        if activeOverride != nil || isLoaded {
+        if activeOverride(in: DyLibOverrides.current) != nil || isLoaded {
             return
         }
-        // Read here: the queue's block does not run in this task.
-        let queue = DispatchQueue.global(qos: Self.qos(for: Task.currentPriority))
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            queue.async {
-                continuation.resume(with: Result { _ = try self.loadPlugin(retryingFailure: true) })
-            }
+        try await DyLibPreload.run {
+            _ = try self.loadPlugin(.retryUnlessWaited, in: DyLibOverrides.current.scope)
         }
     }
 
-    private static func qos(for priority: TaskPriority) -> DispatchQoS.QoSClass {
-        if priority >= .userInitiated { return .userInitiated }
-        if priority >= .medium { return .default }
-        if priority >= .utility { return .utility }
-        return .background
-    }
-
-    /// `retryingFailure: false` rethrows the last load's error instead of
-    /// loading again, so that a connection living on its fallback does not
-    /// reopen the image, and call the logger, on every use.
-    private func loadPlugin(retryingFailure: Bool) throws -> S.Interface {
+    /// `scope` is the caller's override scope, if it is in one.
+    private func loadPlugin(_ policy: FailurePolicy, in scope: DyLibOverrides.Scope?) throws -> S.Interface {
+        // What an earlier load in this scope left behind comes first, so that
+        // the scope keeps the plugin that was built from its overrides.
+        var scopedFailure: (any Error)?
+        if let scope, let outcome = scope.outcome(for: self) {
+            switch outcome {
+            case .success(let instance):
+                // Whoever is loading on this thread is built from it too.
+                DyLibOverrides.noteRead()
+                return instance as! S.Interface
+            case .failure(let error):
+                scopedFailure = error
+            }
+        }
         let connection = ObjectIdentifier(self)
         let thread = DyLibLoadTracker.currentThread
+        var waitedForLoad = false
+        var waitedForReport = false
 
         condition.lock()
+        let failuresOnArrival = failureCount
         while true {
             switch state {
             case .loaded(let instance):
@@ -147,14 +182,33 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
                 return instance
 
             case .idle:
-                if !retryingFailure, let lastFailure {
+                if waitedForLoad, case .success(let instance)? = scope?.outcome(for: self) {
+                    // The load this thread waited for was kept for the scope.
+                    condition.unlock()
+                    DyLibOverrides.noteRead()
+                    return instance as! S.Interface
+                }
+                if policy == .reuse, let scopedFailure {
+                    condition.unlock()
+                    DyLibOverrides.noteRead()
+                    throw scopedFailure
+                }
+                let takesFailure = policy == .reuse
+                    || (policy == .retryUnlessWaited && waitedForLoad && failureCount != failuresOnArrival)
+                if takesFailure, let lastFailure {
+                    // The logger hears of a failure before anyone acts on it.
+                    if !waitedForReport, awaitFailureReport(on: thread) {
+                        waitedForReport = true
+                        continue
+                    }
                     condition.unlock()
                     throw lastFailure
                 }
                 state = .loading
+                loaderThread = pthread_self()
                 tracker.beginLoading(connection, named: interfaceName, on: thread)
                 condition.unlock()
-                return try load(connection: connection, thread: thread)
+                return try load(connection: connection, thread: thread, in: scope)
 
             case .loading:
                 // Another thread is loading: wait for its result, unless this
@@ -166,29 +220,51 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
                 }
                 waitForLoader()
                 tracker.endWaiting(on: thread)
+                waitedForLoad = true
             }
         }
     }
 
     /// Runs one real load with the lock released, then publishes the outcome
     /// and wakes every waiter. After a failure the state is idle again, so the
-    /// next caller (or one woken waiter) retries.
-    private func load(connection: DyLibLoadTracker.Connection, thread: DyLibLoadTracker.ThreadID) throws -> S.Interface {
+    /// next caller retries.
+    ///
+    /// A load during which this thread read a scoped override is not
+    /// published: its outcome goes to the override's scope, and the
+    /// connection is left as it was for everyone outside that scope.
+    private func load(
+        connection: DyLibLoadTracker.Connection,
+        thread: DyLibLoadTracker.ThreadID,
+        in scope: DyLibOverrides.Scope?
+    ) throws -> S.Interface {
         let library = library()
         logger?.willLoad(DyLibLoadStart(interface: interfaceName, path: library.path))
         // The clock is read only when someone is listening.
         let start = logger == nil ? 0 : DispatchTime.now().uptimeNanoseconds
 
+        let readsBefore = DyLibOverrides.readsOnThisThread
         let result = Result { try loadOperation(library) }
+        let scope = DyLibOverrides.readsOnThisThread == readsBefore ? nil : scope
 
+        var reportsFailure = false
         condition.lock()
-        switch result {
-        case .success(let instance):
-            state = .loaded(instance)
-            lastFailure = nil
-        case .failure(let error):
-            state = .idle
-            lastFailure = error
+        state = .idle
+        loaderThread = nil
+        if let scope {
+            scope.keep(result.map { $0 as Any }, for: self)
+        } else {
+            switch result {
+            case .success(let instance):
+                state = .loaded(instance)
+                lastFailure = nil
+            case .failure(let error):
+                lastFailure = error
+                failureCount &+= 1
+                if logger != nil, error is DyLibError {
+                    failureReporters.append(thread)
+                    reportsFailure = true
+                }
+            }
         }
         tracker.endLoading(connection, on: thread)
         condition.broadcast()
@@ -214,14 +290,53 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
                 break
             }
         }
+        if reportsFailure {
+            condition.withLock {
+                if let index = failureReporters.lastIndex(of: thread) {
+                    failureReporters.remove(at: index)
+                }
+                condition.broadcast()
+            }
+        }
         return try result.get()
     }
 
+    /// Waits, with the lock held on entry and exit, while another thread's
+    /// logger is being told about the failure this thread is about to act on.
+    /// True if it waited, in which case the state may have changed.
+    ///
+    /// The wait is bounded by `stallThreshold`: a logger that is itself
+    /// waiting for this thread delays it, and does not hang it.
+    private func awaitFailureReport(on thread: DyLibLoadTracker.ThreadID) -> Bool {
+        guard !failureReporters.isEmpty, !failureReporters.contains(thread) else {
+            return false
+        }
+        let deadline = Date().addingTimeInterval(stallThreshold)
+        while !failureReporters.isEmpty {
+            if !condition.wait(until: deadline) { break }
+        }
+        return true
+    }
+
     /// Waits, with the lock held on entry and exit, until the loading thread
-    /// publishes an outcome. A main thread that waits past `stallThreshold`
-    /// is reported once: the loader cannot tell a slow load from a plugin
-    /// initializer that is itself blocked on the main thread.
+    /// publishes an outcome. The loading thread runs at no less than this
+    /// thread's quality of service meanwhile, so a preload started at a low
+    /// priority does not hold back a first use on the main thread.
     private func waitForLoader() {
+        let boost = loaderThread.flatMap { loader -> pthread_override_t? in
+            let qos = qos_class_self()
+            return qos == QOS_CLASS_UNSPECIFIED ? nil : pthread_override_qos_class_start_np(loader, qos, 0)
+        }
+        defer {
+            if let boost { pthread_override_qos_class_end_np(boost) }
+        }
+        waitForLoaderOutcome()
+    }
+
+    /// A main thread that waits past `stallThreshold` is reported once: the
+    /// loader cannot tell a slow load from a plugin initializer that is
+    /// itself blocked on the main thread.
+    private func waitForLoaderOutcome() {
         guard let logger, Thread.isMainThread else {
             condition.wait()
             return
@@ -249,8 +364,14 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     }
 
     /// The one fallback value, created on first need with the lock released.
-    /// Threads that race to create it all return the value stored first.
-    private func fallbackInstance(_ make: () -> S.Interface) -> S.Interface {
+    /// Threads that race to create it all return the value stored first. A
+    /// fallback whose `init()` read a scoped override is kept for that
+    /// override's scope instead.
+    private func fallbackInstance(_ make: () -> S.Interface, in scope: DyLibOverrides.Scope?) -> S.Interface {
+        if let scoped = scope?.fallback(for: self) {
+            DyLibOverrides.noteRead()
+            return scoped as! S.Interface
+        }
         let thread = DyLibLoadTracker.currentThread
         condition.lock()
         if let fallback {
@@ -264,12 +385,17 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         }
         condition.unlock()
 
+        let readsBefore = DyLibOverrides.readsOnThisThread
         let made = make()
+        let scope = DyLibOverrides.readsOnThisThread == readsBefore ? nil : scope
 
         return condition.withLock {
             fallbackMakers.remove(thread)
             if let fallback {
                 return fallback
+            }
+            if let scope {
+                return scope.keepFallback(made, for: self) as! S.Interface
             }
             fallback = made
             return made
@@ -285,6 +411,12 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// override is bound to the current task, so tests running concurrently
     /// each see only their own, and it ends when `operation` returns. A thread
     /// or dispatch queue block started inside does not see it.
+    ///
+    /// Another connection that is first loaded inside `operation`, and whose
+    /// plugin uses this one while it is created, gets `implementation` too.
+    /// That plugin is kept for the rest of `operation` and then dropped: the
+    /// other connection is not loaded as far as anyone outside is concerned,
+    /// and its next use loads it again.
     public func withOverride<R>(
         _ implementation: S.Interface,
         operation: () throws -> R
@@ -318,11 +450,13 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     private func overrides(adding implementation: S.Interface) -> DyLibOverrides {
         var overrides = DyLibOverrides.current
         overrides.entries[ObjectIdentifier(self)] = (self, implementation)
+        overrides.scope = DyLibOverrides.Scope()
         return overrides
     }
 
-    private var activeOverride: S.Interface? {
-        if let entry = DyLibOverrides.current.entries[ObjectIdentifier(self)] {
+    private func activeOverride(in overrides: DyLibOverrides) -> S.Interface? {
+        if let entry = overrides.entries[ObjectIdentifier(self)] {
+            DyLibOverrides.noteRead()
             return (entry.implementation as! S.Interface)
         }
         guard honorsPreviewOverride else { return nil }
@@ -346,9 +480,105 @@ struct DyLibOverrides: @unchecked Sendable {
     /// Keyed by connection. Each entry keeps its connection alive, so a key
     /// cannot come to mean a different connection while the entry exists.
     var entries: [ObjectIdentifier: (connection: AnyObject, implementation: Any)] = [:]
+    /// The innermost `withOverride` call in effect, `nil` outside any.
+    var scope: Scope?
 
     static let isRunningForPreviews =
         ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+
+    /// What one `withOverride` call keeps until it returns: the outcomes of
+    /// loads, and the fallbacks, that were built from one of its overrides.
+    /// Publishing those on their connections would let the override outlive
+    /// its scope and reach tasks that never had it.
+    final class Scope: @unchecked Sendable {
+        private let lock = NSLock()
+        private var outcomes: [ObjectIdentifier: (connection: AnyObject, outcome: Result<Any, any Error>)] = [:]
+        private var fallbacks: [ObjectIdentifier: (connection: AnyObject, fallback: Any)] = [:]
+
+        func outcome(for connection: AnyObject) -> Result<Any, any Error>? {
+            lock.withLock { outcomes[ObjectIdentifier(connection)]?.outcome }
+        }
+
+        func keep(_ outcome: Result<Any, any Error>, for connection: AnyObject) {
+            lock.withLock { outcomes[ObjectIdentifier(connection)] = (connection, outcome) }
+        }
+
+        func fallback(for connection: AnyObject) -> Any? {
+            lock.withLock { fallbacks[ObjectIdentifier(connection)]?.fallback }
+        }
+
+        /// The fallback kept first wins, as it does on a connection.
+        func keepFallback(_ fallback: Any, for connection: AnyObject) -> Any {
+            lock.withLock {
+                let key = ObjectIdentifier(connection)
+                if let kept = fallbacks[key] {
+                    return kept.fallback
+                }
+                fallbacks[key] = (connection, fallback)
+                return fallback
+            }
+        }
+    }
+
+    // MARK: Reads
+
+    /// Counts the scoped overrides the current thread has been given. A load
+    /// reads it before and after running plugin code: a difference means the
+    /// plugin was built from an override.
+    private final class Reads {
+        var count = 0
+    }
+
+    private static let readsKey = "dynasty.override-reads"
+
+    static var readsOnThisThread: Int {
+        (Thread.current.threadDictionary[readsKey] as? Reads)?.count ?? 0
+    }
+
+    static func noteRead() {
+        let dictionary = Thread.current.threadDictionary
+        if let reads = dictionary[readsKey] as? Reads {
+            reads.count &+= 1
+        } else {
+            let reads = Reads()
+            reads.count = 1
+            dictionary[readsKey] = reads
+        }
+    }
+}
+
+/// Runs a load for `preload()`.
+enum DyLibPreload {
+    /// Runs `load` on a background queue while the calling task is suspended.
+    ///
+    /// The queue's block does not run in the caller's task, so what the load
+    /// needs from the task is read here and handed over: its priority, and
+    /// its overrides, which plugin code reached by the load must see as it
+    /// would on a first use.
+    static func run(_ load: @escaping () throws -> Void) async throws {
+        let load = Load(run: load)
+        let overrides = DyLibOverrides.current
+        let queue = DispatchQueue.global(qos: qos(for: Task.currentPriority))
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            queue.async {
+                continuation.resume(with: Result {
+                    try DyLibOverrides.$current.withValue(overrides, operation: load.run)
+                })
+            }
+        }
+    }
+
+    /// A load is made to be run by whichever thread gets to it first.
+    private struct Load: @unchecked Sendable {
+        let run: () throws -> Void
+    }
+
+    private static func qos(for priority: TaskPriority) -> DispatchQoS.QoSClass {
+        if priority >= .userInitiated { return .userInitiated }
+        if priority >= .medium { return .default }
+        if priority >= .utility { return .utility }
+        return .background
+    }
 }
 
 public protocol DyLibPluginConnection {
@@ -362,6 +592,22 @@ public protocol DyLibPluginConnection {
     static var isLoaded: Bool { get }
 }
 
+public extension DyLibPluginConnection {
+    /// What a conformance written by hand gets when it does not provide its
+    /// own: `loadIfNeeded()` on a background queue. `@DyLibConnect` forwards
+    /// to `DyLibLazyPlugin.preload()` instead, which also lets preloads that
+    /// are waiting for the same failed load share its error.
+    static func preload() async throws {
+        if isLoaded {
+            return
+        }
+        let connection = DyLibConnections.Connection(type: self)
+        try await DyLibPreload.run {
+            _ = try connection.type.loadIfNeeded()
+        }
+    }
+}
+
 /// Operations on several `@DyLibConnect` connections at once.
 public enum DyLibConnections {
     /// Preloads every connection listed, all at the same time, and returns
@@ -372,15 +618,24 @@ public enum DyLibConnections {
     /// Each connection's `isLoaded` and logger tell them apart. Connections
     /// with an active override are skipped, as they are by their own
     /// `preload()`.
-    public static func preload(_ connections: any DyLibPluginConnection.Type...) async throws {
-        try await preload(connections)
+    public static func preload(
+        isolation: isolated (any Actor)? = #isolation,
+        _ connections: any DyLibPluginConnection.Type...
+    ) async throws {
+        try await preload(connections, isolation: isolation)
     }
 
     /// Preloads every connection in `connections`.
-    public static func preload(_ connections: [any DyLibPluginConnection.Type]) async throws {
+    ///
+    /// The list is only read on the caller's actor, so it can be one that an
+    /// actor or a `@MainActor` type keeps.
+    public static func preload(
+        _ connections: [any DyLibPluginConnection.Type],
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws {
+        let connections = connections.map(Connection.init)
         let failures = await withTaskGroup(of: (Int, (any Error)?).self) { group in
-            for (index, type) in connections.enumerated() {
-                let connection = Connection(type: type)
+            for (index, connection) in connections.enumerated() {
                 group.addTask {
                     do {
                         try await connection.type.preload()
@@ -403,7 +658,7 @@ public enum DyLibConnections {
 
     /// A connection is an enum used as a namespace, and a reference to such a
     /// type is safe to hand to another task.
-    private struct Connection: @unchecked Sendable {
+    struct Connection: @unchecked Sendable {
         let type: any DyLibPluginConnection.Type
     }
 }

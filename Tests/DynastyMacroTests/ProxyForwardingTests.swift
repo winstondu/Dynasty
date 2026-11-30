@@ -554,7 +554,7 @@ private let notThePluginObject = "a proxy would be a different object from the p
         """)
         #expect(try #require(expansion.spec).hasPrefix("""
         @available(macOS 12, iOS 15, *)
-        public enum ServicePluginSpec: DyLibPluginSpec {
+        nonisolated public enum ServicePluginSpec: DyLibPluginSpec {
         """))
         #expect(try #require(expansion.proxy).hasPrefix("""
         @available(macOS 12, iOS 15, *)

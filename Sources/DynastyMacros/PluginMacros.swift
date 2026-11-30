@@ -403,6 +403,16 @@ public struct DyLibInterfaceMacro: PeerMacro {
 
     /// `@available` attributes of the protocol; every generated peer needs
     /// them, because each one names the protocol.
+    /// A spec is a namespace of constants and loader calls. In a module whose
+    /// default isolation is the main actor it would otherwise become main
+    /// actor-isolated, and its conformance could then not be used by the
+    /// connection's `preload()` and `withOverride`, which run off that actor.
+    #if compiler(>=6.1)
+    private static let nonisolated = "nonisolated "
+    #else
+    private static let nonisolated = ""
+    #endif
+
     private static func availabilityPrefix(_ attributes: AttributeListSyntax) -> String {
         attributes
             .filter { $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "available" }
@@ -452,7 +462,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
         // the fingerprint of the interface the plugin was compiled against.
         let fingerprint = InterfaceFingerprint.literal(for: protocolDeclaration)
         let spec = DeclSyntax(stringLiteral: """
-        \(availability)public enum \(specName): DyLibPluginSpec {
+        \(availability)\(Self.nonisolated)public enum \(specName): DyLibPluginSpec {
             public typealias Interface = any \(protocolName)
             public static var symbolName: String { "\(symbol)" }
             @_alwaysEmitIntoClient public static var interfaceFingerprint: UInt64 { \(fingerprint) }
@@ -863,6 +873,9 @@ public struct DyLibConnectMacro: MemberMacro, ExtensionMacro {
         // Only a connection with a fallback has anything to resolve to besides
         // the plugin; the others keep the expansion they always had.
         let resolve = arguments.fallbackName == nil ? "loadIfNeeded" : "resolve"
+        // Named so that it cannot hide an interface, which a short name such
+        // as `R` would do to a protocol called `R`.
+        let result = "_DyLibOverrideResult"
 
         return [
             DeclSyntax(stringLiteral: """
@@ -894,16 +907,16 @@ public struct DyLibConnectMacro: MemberMacro, ExtensionMacro {
             }
             """),
             DeclSyntax(stringLiteral: """
-            public static func withOverride<R>(_ implementation: \(interface), operation: () throws -> R) rethrows -> R {
+            public static func withOverride<\(result)>(_ implementation: \(interface), operation: () throws -> \(result)) rethrows -> \(result) {
                 try _dylibLazy.withOverride(implementation, operation: operation)
             }
             """),
             DeclSyntax(stringLiteral: """
-            public static func withOverride<R>(
+            public static func withOverride<\(result)>(
                 _ implementation: \(interface),
                 isolation: isolated (any Actor)? = #isolation,
-                operation: () async throws -> R
-            ) async rethrows -> R {
+                operation: () async throws -> \(result)
+            ) async rethrows -> \(result) {
                 try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)
             }
             """),

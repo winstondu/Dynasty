@@ -183,7 +183,63 @@ import Testing
         #expect(attempts.current == 1)
     }
 
+    @Test func aFirstUseWaitingOnALowPriorityPreloadLendsItItsPriority() async throws {
+        // The load reports whether its thread's priority rose once a first
+        // use at a higher quality of service was waiting for it.
+        let entered = Gate()
+        let boosted = Collected<Bool>()
+        let greeter = connection {
+            let before = currentSchedulingPriority()
+            entered.open()
+            let deadline = Date().addingTimeInterval(patience)
+            while currentSchedulingPriority() <= before, Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            boosted.append(currentSchedulingPriority() > before)
+            return Plugin()
+        }
+
+        let warming = Task(priority: .background) { try await greeter.preload() }
+        #expect(await entered.opens())
+        let user = Gate()
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = try? greeter.loadIfNeeded()
+            user.open()
+        }
+        try await warming.value
+
+        #expect(await user.opens())
+        #expect(boosted.all == [true])
+    }
+
     // MARK: When the plugin cannot be loaded
+
+    @Test func preloadsWaitingOnALoadThatFailsShareItsFailure() async {
+        // Every preload has arrived by the time the one load fails.
+        let attempts = Counter()
+        let greeter = connection(fallback: { Standby() }) {
+            _ = attempts.increment()
+            Thread.sleep(forTimeInterval: 0.3)
+            throw missing
+        }
+
+        let failures = await withTaskGroup(of: Bool.self) { group in
+            for _ in 1...8 {
+                group.addTask {
+                    do {
+                        try await greeter.preload()
+                        return false
+                    } catch {
+                        return error as? DyLibError == missing
+                    }
+                }
+            }
+            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
+        }
+
+        #expect(failures == 8)
+        #expect(attempts.current == 1)
+    }
 
     @Test func aFailedPreloadThrowsTheLoadError() async {
         let greeter = connection { throw missing }
@@ -275,6 +331,62 @@ import Testing
         #expect(attempts.current == 0)
     }
 
+    @Test func aPluginCreatedByAPreloadSeesTheCallersOverrides() async throws {
+        // The relay's plugin uses the greeter while it is created.
+        let realLoads = Counter()
+        let greeter = connection {
+            _ = realLoads.increment()
+            return Plugin()
+        }
+        let relay = connection { Relay(of: try greeter.resolve()) }
+
+        let relayed = try await greeter.withOverride(Fake()) {
+            try await relay.preload()
+            return try relay.resolve().greet()
+        }
+
+        #expect(relayed == "relayed fake")
+        #expect(realLoads.current == 0)
+    }
+
+    @Test func aPluginCreatedWhilePreloadingSeveralSeesTheCallersOverrides() async throws {
+        enum Real { static let loads = Counter() }
+        enum Dog: TestConnection {
+            static let lazy = connection {
+                _ = Real.loads.increment()
+                return Plugin()
+            }
+        }
+        enum Walker: TestConnection {
+            static let lazy = connection { Relay(of: try Dog.lazy.resolve()) }
+        }
+
+        let relayed = try await Dog.lazy.withOverride(Fake()) {
+            try await DyLibConnections.preload(Dog.self, Walker.self)
+            return try Walker.lazy.resolve().greet()
+        }
+
+        #expect(relayed == "relayed fake")
+        #expect(Real.loads.current == 0)
+    }
+
+    @Test func theLoggerOfAPreloadSeesTheCallersOverrides() async throws {
+        let greeter = connection { Plugin() }
+        HearsGreeter.greeter.value = greeter
+        let logged = DyLibLazyPlugin<GreeterSpec>(
+            logger: HearsGreeter.self,
+            path: "logger-sees-overrides",
+            loadOperation: { Plugin() }
+        )
+
+        try await greeter.withOverride(Fake()) {
+            try await logged.preload()
+        }
+
+        #expect(HearsGreeter.heard.all == ["fake"])
+        #expect(!greeter.isLoaded)
+    }
+
     @Test func aPreloadAfterTheOverrideEndsLoadsThePlugin() async throws {
         let greeter = connection { Plugin() }
         try await greeter.withOverride(Fake()) {
@@ -306,6 +418,47 @@ import Testing
         try await DyLibConnections.preload(warmAtLaunch)
 
         #expect(Dog.isLoaded)
+    }
+
+    @Test @MainActor func aListKeptOnTheMainActorCanBePreloaded() async throws {
+        enum Dog: TestConnection { static let lazy = connection { Plugin() } }
+        let warmer = Warmer(warmAtLaunch: [Dog.self])
+
+        try await warmer.warm()
+
+        #expect(Dog.isLoaded)
+    }
+
+    @Test func aConnectionWrittenByHandGetsPreloadFromTheProtocol() async throws {
+        enum Loaded { static let onMain = Collected<Bool>() }
+        enum Manual: DyLibPluginConnection {
+            static let lazy = connection {
+                Loaded.onMain.append(Thread.isMainThread)
+                return Plugin()
+            }
+            static var library: DyLibLibrary { DyLibLibrary(path: "") }
+            static func loadIfNeeded() throws -> any Greeter { try lazy.loadIfNeeded() }
+            static var isLoaded: Bool { lazy.isLoaded }
+        }
+
+        try await Manual.preload()
+        try await DyLibConnections.preload(Manual.self)
+
+        #expect(Manual.isLoaded)
+        #expect(Loaded.onMain.all == [false])
+    }
+
+    @Test func thePreloadFromTheProtocolLoadsNothingUnderAnOverride() async throws {
+        enum Manual: DyLibPluginConnection {
+            static let lazy = connection { throw missing }
+            static var library: DyLibLibrary { DyLibLibrary(path: "") }
+            static func loadIfNeeded() throws -> any Greeter { try lazy.loadIfNeeded() }
+            static var isLoaded: Bool { lazy.isLoaded }
+        }
+
+        try await Manual.lazy.withOverride(Fake()) {
+            try await Manual.preload()
+        }
     }
 
     @Test func anEmptyListIsNotAnError() async throws {
@@ -397,6 +550,59 @@ private final class Standby: Greeter {
 
 private final class Fake: Greeter {
     func greet() -> String { "fake" }
+}
+
+/// A plugin that asked another connection for its greeting when it was created.
+private final class Relay: Greeter {
+    private let greeting: String
+    init(of other: any Greeter) { greeting = "relayed \(other.greet())" }
+    func greet() -> String { greeting }
+}
+
+/// A logger that uses a connection, as one that reads its configuration from
+/// a plugin would.
+private enum HearsGreeter: DyLibLoadLogger {
+    static let greeter = Late<DyLibLazyPlugin<GreeterSpec>>()
+    static let heard = Collected<String>()
+
+    static func didLoad(_ event: DyLibLoadResult) {
+        heard.append((try? greeter.value.resolve().greet()) ?? "failed")
+    }
+}
+
+/// Keeps the list of connections to warm where an app would: on the main actor.
+@MainActor private final class Warmer {
+    let warmAtLaunch: [any DyLibPluginConnection.Type]
+
+    init(warmAtLaunch: [any DyLibPluginConnection.Type]) { self.warmAtLaunch = warmAtLaunch }
+
+    func warm() async throws { try await DyLibConnections.preload(warmAtLaunch) }
+}
+
+/// A value assigned after the closures that use it are created.
+private final class Late<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value?
+
+    var value: Value {
+        get { lock.withLock { stored! } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+/// The priority the scheduler is running the current thread at, which rises
+/// while a thread at a higher quality of service lends it its own.
+private func currentSchedulingPriority() -> Int32 {
+    var info = thread_extended_info()
+    var count = mach_msg_type_number_t(MemoryLayout<thread_extended_info>.size / MemoryLayout<natural_t>.size)
+    let thread = mach_thread_self()
+    defer { mach_port_deallocate(mach_task_self_, thread) }
+    _ = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            thread_info(thread, thread_flavor_t(THREAD_EXTENDED_INFO), $0, &count)
+        }
+    }
+    return info.pth_curpri
 }
 
 private enum GreeterSpec: DyLibPluginSpec {

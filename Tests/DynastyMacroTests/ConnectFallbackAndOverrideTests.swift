@@ -100,7 +100,7 @@ import Testing
         let dog = try connection(#"@DyLibConnect(Animal.self, framework: "Dog")"#)
 
         #expect(dog.members.contains("""
-        public static func withOverride<R>(_ implementation: any Animal, operation: () throws -> R) rethrows -> R {
+        public static func withOverride<_DyLibOverrideResult>(_ implementation: any Animal, operation: () throws -> _DyLibOverrideResult) rethrows -> _DyLibOverrideResult {
             try _dylibLazy.withOverride(implementation, operation: operation)
         }
         """))
@@ -110,11 +110,11 @@ import Testing
         let dog = try connection(#"@DyLibConnect(Animal.self, framework: "Dog")"#)
 
         #expect(dog.members.contains("""
-        public static func withOverride<R>(
+        public static func withOverride<_DyLibOverrideResult>(
             _ implementation: any Animal,
             isolation: isolated (any Actor)? = #isolation,
-            operation: () async throws -> R
-        ) async rethrows -> R {
+            operation: () async throws -> _DyLibOverrideResult
+        ) async rethrows -> _DyLibOverrideResult {
             try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)
         }
         """))

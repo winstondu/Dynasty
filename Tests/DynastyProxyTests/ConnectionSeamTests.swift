@@ -148,6 +148,22 @@ enum IsolatedWithFallback {}
         }
     }
 
+    @Test @MainActor func aListKeptOnTheMainActorCanBePreloaded() async {
+        let warmer = MainActorWarmer()
+
+        await #expect(throws: DyLibError.self) { try await warmer.warm() }
+    }
+
+    @Test func aListKeptOnAnActorCanBePreloaded() async {
+        let warmer = ActorWarmer()
+
+        await #expect(throws: DyLibError.self) { try await warmer.warm() }
+    }
+
+    @Test func aConnectionWrittenByHandNeedsNoPreloadOfItsOwn() async {
+        await #expect(throws: DyLibError.self) { try await HandWrittenConnection.preload() }
+    }
+
     @Test func overriddenConnectionsAreSkippedWhenPreloadingSeveral() async throws {
         try await TranslatorWithFallback.withOverride(Shouting()) {
             try await TranslatorWithoutFallback.withOverride(Shouting()) {
@@ -157,7 +173,49 @@ enum IsolatedWithFallback {}
     }
 }
 
+@Suite struct ConnectionNamingTests {
+    @Test func anInterfaceWithAOneLetterNameCanBeConnectedAndOverridden() {
+        let spoken = RPlugin.withOverride(Rolling()) { RPlugin.instance.speak() }
+
+        #expect(spoken == "rrr")
+    }
+}
+
 // MARK: - Fixtures
+
+/// Named like the generic parameter a generated member might use.
+@DyLibInterface
+public protocol R {
+    func speak() -> String
+}
+
+@DyLibConnect(R.self, framework: "NoSuchRPlugin")
+enum RPlugin {}
+
+private struct Rolling: R {
+    func speak() -> String { "rrr" }
+}
+
+/// Lists of connections kept where a host keeps them.
+@MainActor private final class MainActorWarmer {
+    let warmAtLaunch: [any DyLibPluginConnection.Type] = [TranslatorWithoutFallback.self]
+
+    func warm() async throws { try await DyLibConnections.preload(warmAtLaunch) }
+}
+
+private actor ActorWarmer {
+    let warmAtLaunch: [any DyLibPluginConnection.Type] = [TranslatorWithoutFallback.self]
+
+    func warm() async throws { try await DyLibConnections.preload(warmAtLaunch) }
+}
+
+/// A conformance from before `preload()` was a requirement.
+private enum HandWrittenConnection: DyLibPluginConnection {
+    static var library: DyLibLibrary { .framework("NoSuchTranslatorPlugin") }
+    private static let lazy = DyLibLazyPlugin<TranslatorPluginSpec>(library: { library })
+    static func loadIfNeeded() throws -> any Translator { try lazy.loadIfNeeded() }
+    static var isLoaded: Bool { lazy.isLoaded }
+}
 
 /// The fallback: leaves every word as it is.
 struct Untranslated: Translator {

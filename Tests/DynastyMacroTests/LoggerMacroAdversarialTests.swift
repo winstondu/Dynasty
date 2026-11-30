@@ -51,11 +51,11 @@ private let goldenFull: [String] = [
 
 private func overrideMembers(for interface: String) -> [String] {
     [
-        "public static func withOverride<R>(_ implementation: \(interface), operation: () throws -> R) rethrows -> R {\n"
+        "public static func withOverride<_DyLibOverrideResult>(_ implementation: \(interface), operation: () throws -> _DyLibOverrideResult) rethrows -> _DyLibOverrideResult {\n"
             + "    try _dylibLazy.withOverride(implementation, operation: operation)\n}",
-        "public static func withOverride<R>(\n    _ implementation: \(interface),\n"
-            + "    isolation: isolated (any Actor)? = #isolation,\n    operation: () async throws -> R\n"
-            + ") async rethrows -> R {\n"
+        "public static func withOverride<_DyLibOverrideResult>(\n    _ implementation: \(interface),\n"
+            + "    isolation: isolated (any Actor)? = #isolation,\n    operation: () async throws -> _DyLibOverrideResult\n"
+            + ") async rethrows -> _DyLibOverrideResult {\n"
             + "    try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)\n}",
         "public static func overrideForPreviews(_ implementation: (\(interface))?) {\n"
             + "    _dylibLazy.overrideForPreviews(implementation)\n}",

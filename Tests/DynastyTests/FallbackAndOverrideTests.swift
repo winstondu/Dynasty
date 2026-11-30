@@ -184,6 +184,68 @@ import Testing
         #expect(attempts.current == 1)
     }
 
+    @Test func aThreadWaitingOnALoadThatFailsGetsTheFallbackAfterTheLoggerHasHeard() {
+        let insideLoad = DispatchSemaphore(value: 0)
+        let letLoadFail = DispatchSemaphore(value: 0)
+        let greeter = DyLibLazyPlugin<GreeterSpec>(
+            logger: RecordsLoadsSlowly.self,
+            path: "waiter-hears-after-the-logger",
+            fallback: { Standby() },
+            loadOperation: {
+                insideLoad.signal()
+                letLoadFail.wait()
+                throw missing
+            }
+        )
+
+        let loggedBeforeTheFallbackAnswered = Collected<Bool>()
+        let finished = finishes(within: 10, threads: [
+            { _ = try? greeter.resolve() },
+            {
+                insideLoad.wait()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { letLoadFail.signal() }
+                _ = try? greeter.resolve()
+                loggedBeforeTheFallbackAnswered.append(
+                    RecordsLoadsSlowly.paths.all.contains("waiter-hears-after-the-logger")
+                )
+            },
+        ])
+
+        #expect(finished)
+        #expect(loggedBeforeTheFallbackAnswered.all == [true])
+    }
+
+    @Test func aLoggerThatWaitsForAThreadWaitingOnItsReportDelaysItWithoutHanging() {
+        // The logger does not return until the waiting thread has its answer.
+        let insideLoad = DispatchSemaphore(value: 0)
+        let letLoadFail = DispatchSemaphore(value: 0)
+        let greeter = DyLibLazyPlugin<GreeterSpec>(
+            logger: WaitsForTheOtherThread.self,
+            path: "",
+            fallback: { Standby() },
+            loadOperation: {
+                insideLoad.signal()
+                letLoadFail.wait()
+                throw missing
+            }
+        )
+        greeter.stallThreshold = 0.2
+
+        let greetings = Collected<String>()
+        let finished = finishes(within: 10, threads: [
+            { greetings.append((try? greeter.resolve().greet()) ?? "failed") },
+            {
+                insideLoad.wait()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { letLoadFail.signal() }
+                greetings.append((try? greeter.resolve().greet()) ?? "failed")
+                WaitsForTheOtherThread.answered.signal()
+            },
+        ])
+
+        #expect(finished)
+        #expect(greetings.all == ["standby", "standby"])
+    }
+
     @Test func aPluginInitUsingItsOwnConnectionGetsTheFallbackInsteadOfHanging() throws {
         let this = Late<DyLibLazyPlugin<GreeterSpec>>()
         let heardDuringInit = Collected<String>()
@@ -306,6 +368,157 @@ import Testing
                 try #expect(other.resolve().greet() == "other fake")
             }
         }
+    }
+
+    // MARK: Plugins created inside a scope
+
+    @Test func aPluginBuiltFromAnOverrideIsNotKeptAfterTheScope() throws {
+        // The relay's plugin uses the greeter while it is created.
+        let greeter = connection(fallback: nil) { Plugin() }
+        let relay = connection(fallback: nil) { Relay(of: try greeter.resolve()) }
+
+        try greeter.withOverride(Fake("fake")) {
+            try #expect(relay.resolve().greet() == "relayed fake")
+        }
+
+        #expect(!relay.isLoaded)
+        try #expect(relay.resolve().greet() == "relayed plugin")
+        #expect(relay.isLoaded)
+    }
+
+    @Test func aPluginBuiltFromAnOverrideIsCreatedOnceForItsScope() throws {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let attempts = Counter()
+        let relay = connection(fallback: nil) {
+            _ = attempts.increment()
+            return Relay(of: try greeter.resolve())
+        }
+
+        try greeter.withOverride(Fake("fake")) {
+            let first = try relay.resolve()
+            let second = try relay.loadIfNeeded()
+            #expect(first === second)
+        }
+
+        #expect(attempts.current == 1)
+    }
+
+    @Test func aPluginBuiltFromAnOverrideIsNotGivenToAThreadOutsideTheScope() throws {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let relay = connection(fallback: nil) { Relay(of: try greeter.resolve()) }
+        let outside = Collected<String>()
+
+        try greeter.withOverride(Fake("fake")) {
+            try #expect(relay.resolve().greet() == "relayed fake")
+            let finished = finishes(within: 10, threads: [
+                { outside.append((try? relay.resolve().greet()) ?? "failed") },
+            ])
+            #expect(finished)
+            // The plugin loaded outside does not replace the scope's own.
+            try #expect(relay.resolve().greet() == "relayed fake")
+        }
+
+        #expect(outside.all == ["relayed plugin"])
+    }
+
+    @Test func aThreadWaitingOutsideTheScopeLoadsItsOwnPlugin() {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let insideFirstLoad = DispatchSemaphore(value: 0)
+        let letFirstLoadFinish = DispatchSemaphore(value: 0)
+        let attempts = Counter()
+        let relay = connection(fallback: nil) {
+            let other = try greeter.resolve()
+            if attempts.increment() == 1 {
+                insideFirstLoad.signal()
+                letFirstLoadFinish.wait()
+            }
+            return Relay(of: other)
+        }
+
+        let inside = Collected<String>()
+        let outside = Collected<String>()
+        let finished = finishes(within: 10, threads: [
+            {
+                greeter.withOverride(Fake("fake")) {
+                    inside.append((try? relay.resolve().greet()) ?? "failed")
+                }
+            },
+            {
+                insideFirstLoad.wait()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { letFirstLoadFinish.signal() }
+                outside.append((try? relay.resolve().greet()) ?? "failed")
+            },
+        ])
+
+        #expect(finished)
+        #expect(inside.all == ["relayed fake"])
+        #expect(outside.all == ["relayed plugin"])
+    }
+
+    @Test func aPluginBuiltFromAPluginBuiltFromAnOverrideIsNotKeptEither() throws {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let relay = connection(fallback: nil) { Relay(of: try greeter.resolve()) }
+        let outer = connection(fallback: nil) { Relay(of: try relay.resolve()) }
+
+        try greeter.withOverride(Fake("fake")) {
+            _ = try relay.resolve()
+            // The relay is no longer loaded here: the scope hands it over.
+            try #expect(outer.resolve().greet() == "relayed relayed fake")
+        }
+
+        try #expect(outer.resolve().greet() == "relayed relayed plugin")
+    }
+
+    @Test func aPluginThatDoesNotUseTheOverrideStaysLoadedAfterTheScope() throws {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let attempts = Counter()
+        let other = connection(fallback: nil) {
+            _ = attempts.increment()
+            return Plugin()
+        }
+
+        try greeter.withOverride(Fake("fake")) {
+            _ = try other.resolve()
+        }
+
+        #expect(other.isLoaded)
+        _ = try other.resolve()
+        #expect(attempts.current == 1)
+    }
+
+    @Test func aFailureCausedByAnOverrideIsForgottenAfterTheScope() throws {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let attempts = Counter()
+        let picky = connection(fallback: { Standby() }) {
+            _ = attempts.increment()
+            guard try greeter.resolve().greet() == "plugin" else { throw missing }
+            return Plugin()
+        }
+
+        try greeter.withOverride(Fake("fake")) {
+            try #expect(picky.resolve().greet() == "standby")
+            try #expect(picky.resolve().greet() == "standby")
+        }
+        #expect(attempts.current == 1)
+
+        try #expect(picky.resolve().greet() == "plugin")
+    }
+
+    @Test func aFallbackBuiltFromAnOverrideIsNotKeptAfterTheScope() throws {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let made = Counter()
+        let relay = connection(fallback: {
+            _ = made.increment()
+            return Relay(of: try! greeter.resolve())
+        }) { throw missing }
+
+        try greeter.withOverride(Fake("fake")) {
+            try #expect(relay.resolve().greet() == "relayed fake")
+            try #expect(relay.resolve().greet() == "relayed fake")
+        }
+        #expect(made.current == 1)
+
+        try #expect(relay.resolve().greet() == "relayed plugin")
     }
 
     // MARK: Concurrency
@@ -458,6 +671,31 @@ private enum RecordsLoads: DyLibLoadLogger {
     static func errors(at path: String) -> [DyLibError?] {
         results.all.filter { $0.path == path }.map(\.error)
     }
+}
+
+/// Records the path of every load result, after taking its time over it.
+private enum RecordsLoadsSlowly: DyLibLoadLogger {
+    static let paths = Collected<String>()
+
+    static func didLoad(_ event: DyLibLoadResult) {
+        Thread.sleep(forTimeInterval: 0.3)
+        paths.append(event.path)
+    }
+}
+
+private enum WaitsForTheOtherThread: DyLibLoadLogger {
+    static let answered = DispatchSemaphore(value: 0)
+
+    static func didLoad(_ event: DyLibLoadResult) {
+        _ = answered.wait(timeout: .now() + 10)
+    }
+}
+
+/// A plugin that asked another connection for its greeting when it was created.
+private final class Relay: Greeter {
+    private let greeting: String
+    init(of other: any Greeter) { greeting = "relayed \(other.greet())" }
+    func greet() -> String { greeting }
 }
 
 /// Runs each closure on its own thread and reports whether all returned in time.
