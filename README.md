@@ -231,7 +231,7 @@ let dog = try AnimalPluginSpec.load(from: DyLibLibrary(
 
 **What a proxy carries over.** Attributes on a requirement (`@MainActor`, `@available`, `@discardableResult`) are copied to the forwarding member, and `@available` on the protocol is copied to the generated spec and proxy. A `Sendable` interface gets a `Sendable` proxy, and a global-actor interface (`@MainActor public protocol`) gets a proxy that a connection can still create from any context. A `nonisolated` requirement of such an interface stays `nonisolated` on the proxy.
 
-**What a proxy can forward.** Methods, get-only properties and get-only subscripts, with any mix of `async`, `throws`, typed throws and `rethrows`, generics and parameter packs. Subscript indices keep their labels. Parameters that cannot be passed on by name are handled too: `inout`, `@autoclosure` (still evaluated lazily, by the plugin), a parameter with no name (`_: Int`), and one whose only name is a reserved word (`for: Int`, `await: Int`).
+**What a proxy can forward.** Methods, get-only properties and get-only subscripts, with any mix of `async`, `throws`, typed throws and `rethrows`, and generics. Methods can also take parameter packs (`func count<each Item>(_ items: repeat each Item)`). A subscript with a parameter pack is not a shape to use: the macro emits its forwarder, but the Swift 6.4 beta compiler crashes on that forwarder, as it does on the same forwarder written by hand, so an interface with one does not build. Subscript indices keep their labels. Parameters that cannot be passed on by name are handled too: `inout`, `@autoclosure` (still evaluated lazily, by the plugin), a parameter with no name (`_: Int`), and one whose only name is a reserved word (`for: Int`, `await: Int`).
 
 **Proxy-less interfaces.** A lazy proxy cannot be generated for an interface that has any of these, and the macro names the one it found:
 
@@ -400,12 +400,13 @@ DYLIB_DEV=1 swift test
 
 `DYLIB_DEV=1` adds test targets, test-only dependencies, and unsafe linker flags only for maintainers, keeping them out of consumers' dependency resolution.
 
-Two harnesses build separate packages into real dylibs and run a host against them:
+Three harnesses check what `swift test` cannot hold. The boundary and logger harnesses build separate packages into real dylibs and run a host against them; the proxy harness builds code that must not compile and checks the compiler's errors:
 
 ```sh
 Tests/BoundaryHarness/run.sh   # stale plugins (older members, older where clause) and a pre-ABI-2 plugin are refused, not called
                                # (pass `release` to build everything with -c release; the default is debug)
 Tests/LoggerHarness/run.sh     # load logging across a host and its plugins
+Tests/ProxyHarness/run.sh      # connecting to an interface without a proxy fails with an error that says why
 ```
 
 ### Differences from DyLibRuntimeLoader
