@@ -26,6 +26,9 @@ final class DyLibLoadTracker: @unchecked Sendable {
     private var owners: [Connection: ThreadID] = [:]
     /// Connections each thread is loading, outermost first.
     private var loading: [ThreadID: [Connection]] = [:]
+    /// The connection each thread is blocked on. A thread is registered only
+    /// while it is blocked, never while a logger runs on it, so one entry per
+    /// thread is enough and a nested wait cannot hide an outer one.
     private var waiting: [ThreadID: Connection] = [:]
 
     func beginLoading(_ connection: Connection, named name: String, on thread: ThreadID) {
