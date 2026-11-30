@@ -49,6 +49,9 @@ private func assertExpansion(
                 public static var symbolName: String {
                     "__dylib_entry_Animal"
                 }
+                @_alwaysEmitIntoClient public static var interfaceFingerprint: UInt64 {
+                    0xfe2d1c0014d34cae
+                }
                 public static func load(from path: String) throws -> any Animal {
                     try DyLibLoader.shared.load(AnimalPluginSpec.self, from: path)
                 }
@@ -113,6 +116,9 @@ private func assertExpansion(
                 public typealias Interface = any Service
                 public static var symbolName: String {
                     "__dylib_entry_Service"
+                }
+                @_alwaysEmitIntoClient public static var interfaceFingerprint: UInt64 {
+                    0xe21ee66d85555aab
                 }
                 public static func load(from path: String) throws -> any Service {
                     try DyLibLoader.shared.load(ServicePluginSpec.self, from: path)
@@ -191,6 +197,9 @@ private func assertExpansion(
                 public static var symbolName: String {
                     "__dylib_entry_Stateful"
                 }
+                @_alwaysEmitIntoClient public static var interfaceFingerprint: UInt64 {
+                    0xeb93866cc99f0650
+                }
                 public static func load(from path: String) throws -> any Stateful {
                     try DyLibLoader.shared.load(StatefulPluginSpec.self, from: path)
                 }
@@ -226,6 +235,9 @@ private func assertExpansion(
                 public static var symbolName: String {
                     "__dylib_entry_Stateful"
                 }
+                @_alwaysEmitIntoClient public static var interfaceFingerprint: UInt64 {
+                    0xeb93866cc99f0650
+                }
                 public static func load(from path: String) throws -> any Stateful {
                     try DyLibLoader.shared.load(StatefulPluginSpec.self, from: path)
                 }
@@ -259,9 +271,14 @@ private func assertExpansion(
 
             @_cdecl("__dylib_entry_Animal")
             public func __dylib_export_Cat() -> UnsafeMutableRawPointer {
-                dyLibMakeEntry(spec: AnimalPluginSpec.self, factory: {
+                dyLibMakeEntry(
+                    spec: AnimalPluginSpec.self,
+                    abiVersion: 2,
+                    interfaceFingerprint: AnimalPluginSpec.interfaceFingerprint,
+                    factory: {
                         Cat() as any Animal
-                    })
+                    }
+                )
             }
             """
         )
@@ -316,9 +333,14 @@ private func assertExpansion(
 
             @_cdecl("__dylib_entry_Animal")
             public func __dylib_export_Cat() -> UnsafeMutableRawPointer {
-                dyLibMakeEntry(spec: Namespace.AnimalPluginSpec.self, factory: {
+                dyLibMakeEntry(
+                    spec: Namespace.AnimalPluginSpec.self,
+                    abiVersion: 2,
+                    interfaceFingerprint: Namespace.AnimalPluginSpec.interfaceFingerprint,
+                    factory: {
                         Cat() as any Namespace.Animal
-                    })
+                    }
+                )
             }
             """
         )
@@ -394,6 +416,9 @@ private func assertExpansion(
                 public static var symbolName: String {
                     "__dylib_entry_Animal_v2"
                 }
+                @_alwaysEmitIntoClient public static var interfaceFingerprint: UInt64 {
+                    0xd294121372903b3d
+                }
                 public static func load(from path: String) throws -> any Animal {
                     try DyLibLoader.shared.load(AnimalPluginSpec.self, from: path)
                 }
@@ -438,9 +463,14 @@ private func assertExpansion(
 
             @_cdecl("__dylib_entry_Animal_v3")
             public func __dylib_export_Cat() -> UnsafeMutableRawPointer {
-                dyLibMakeEntry(spec: AnimalPluginSpec.self, factory: {
+                dyLibMakeEntry(
+                    spec: AnimalPluginSpec.self,
+                    abiVersion: 2,
+                    interfaceFingerprint: AnimalPluginSpec.interfaceFingerprint,
+                    factory: {
                         Cat() as any Animal
-                    })
+                    }
+                )
             }
             """
         )

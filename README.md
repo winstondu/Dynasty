@@ -96,8 +96,8 @@ That is the whole surface for the common case. There is no registry to populate,
 
 | Macro | Attached to | Generates |
 | --- | --- | --- |
-| `@DyLibInterface(version: Int = 1, proxy: Bool = true)` | a top-level protocol `P` | `PPluginSpec`: the typed loader (`load(from:)`, `loadWithHandle(from:)`) and the entry symbol name. `PLazyProxy: P`: a value that forwards every requirement through a lazy resolver. |
-| `@DyLibExport(P.self, version: Int = 1)` | a top-level, non-generic type conforming to `P` | `@_cdecl("__dylib_entry_P") func __dylib_export_<Type>()`, which returns a boundary header wrapping a factory `{ Type() as any P }`. |
+| `@DyLibInterface(version: Int = 1, proxy: Bool = true)` | a top-level protocol `P` | `PPluginSpec`: the typed loader (`load(from:)`, `loadWithHandle(from:)`), the entry symbol name, and the interface fingerprint. `PLazyProxy: P`: a value that forwards every requirement through a lazy resolver. |
+| `@DyLibExport(P.self, version: Int = 1)` | a top-level, non-generic type conforming to `P` | `@_cdecl("__dylib_entry_P") func __dylib_export_<Type>()`, which returns a boundary header: the entry ABI and interface fingerprint the plugin was compiled with, and a factory `{ Type() as any P }`. |
 | `@DyLibConnect(P.self, framework:, dependencies: [], bundle: nil)` | a namespace `enum` | `library`, `instance: any P` (a `PLazyProxy`), `loadIfNeeded()`, `isLoaded`, and conformance to `DyLibPluginConnection`. |
 
 The entry symbol is **derived, never typed**: `__dylib_entry_<Protocol>` for version 1 and `__dylib_entry_<Protocol>_v<N>` otherwise. Both sides compute it from the same protocol name and version, so the host's `dlsym` and the plugin's `@_cdecl` cannot drift apart through a typo. You can inspect any expansion in Xcode with **Editor ▸ Expand Macro**.
@@ -121,11 +121,31 @@ Every entry point returns a pointer to a fixed, C-layout header. The host reads 
 
 1. **Symbol present.** `dlsym` on the target image only (`RTLD_FIRST`) must find the derived entry symbol, or the load fails with `symbolNotFound`. This is how version bumps fail loudly.
 2. **Magic.** The header's first field must be `0x44594C42` ("DYLB"), or the load fails with `invalidEntry`. The pointer is *not* freed, because the runtime did not allocate it.
-3. **ABI version.** It must equal `DyLibABI.current`, or the load fails with `abiMismatch`.
-4. **Spec identity.** `ObjectIdentifier(entry.specType) == ObjectIdentifier(AnimalPluginSpec.self)`, or the load fails with `specTypeMismatch`. This catches a wrong-spec entry *and* a statically duplicated interface module (see [the golden rule](#the-golden-rule-one-copy-of-every-shared-module)).
-5. **Cast.** The factory's value must cast to `any Animal`.
+3. **ABI version.** The header's second field is the entry ABI the plugin was compiled for. It must equal the host runtime's `DyLibABI.current` (now `2`), or the load fails with `abiMismatch`. For ABI 1, this runtime's own earlier layout (magic, ABI version, box), the host reads the box pointer, frees the header and releases the box, and reads nothing past it. A header for any other ABI is neither read further nor freed: its layout is unknown, so it is leaked rather than guessed at. A plugin built with a Dynasty from before ABI 2 fails here.
 
-**Evolving an interface.** A plugin built against an *older* version of the same, correctly shared interface module keeps the same metadata identity, so step 4 cannot see it. When you add or change requirements, bump the version on both sides, for example `@DyLibInterface(version: 2)` and `@DyLibExport(Animal.self, version: 2)`. The new symbol is `__dylib_entry_Animal_v2`, and a stale plugin fails at step 1 with `symbolNotFound` instead of being called through a stale witness table. Swift library evolution is the advanced alternative when independently built images must stay compatible.
+**Updating Dynasty means rebuilding everything that links it:** the host, every interface module, and every plugin, together. Only plugins are checked at load time. Nothing compares the Dynasty a host or interface module was built against with the `libDynasty` it runs with, and Dynasty is not built for library evolution, so swapping in a newer `libDynasty` under an older host can crash the host outright instead of failing a check.
+4. **Interface fingerprint.** The header carries a hash of the protocol body the plugin was compiled against. It must equal `AnimalPluginSpec.interfaceFingerprint` in the loaded interface module, or the load fails with `interfaceMismatch` before any plugin instance is created.
+5. **Spec identity.** `ObjectIdentifier(entry.specType) == ObjectIdentifier(AnimalPluginSpec.self)`, or the load fails with `specTypeMismatch`. This catches a wrong-spec entry *and* a statically duplicated interface module (see [the golden rule](#the-golden-rule-one-copy-of-every-shared-module)).
+6. **Cast.** The factory's value must cast to `any Animal`.
+
+Steps 3 and 4 compare values that are fixed in the plugin when it is compiled. `@DyLibExport` writes the ABI as a literal, and the fingerprint is `@_alwaysEmitIntoClient`, so each plugin holds its own copy. Neither is looked up in the runtime or the interface module at load time: host and plugin share one copy of those, so a looked-up value would always agree with the host.
+
+**Evolving an interface.** A plugin built against an *older* body of the same, correctly shared interface module keeps the same metadata identity, so step 5 cannot see it, and calling it would go through a witness table laid out for the old protocol. Step 4 catches it with no bookkeeping. Change a requirement, forget to rebuild one plugin, and that plugin's load throws:
+
+```text
+Plugin at .../Frameworks/Dog.framework/Dog was compiled against a different definition of Animal
+(fingerprint 0xfd48accb48eda2b9; the loaded interface has 0x2be930b1a1aebf80).
+Rebuild the plugin against the current interface.
+```
+
+What the fingerprint covers, and what it cannot:
+
+- **Covered:** the protocol's name, its attributes (`@MainActor`, `@objc`, `@available`; not `@DyLibInterface` itself), its primary associated types (`protocol Store<Element>`), its inheritance clause, its `where` clause, and every member in declaration order with the member's own attributes. Comments and whitespace do not count. Any other edit changes the fingerprint, including ones that happen to be ABI-compatible, such as renaming a parameter's internal name.
+- **Not covered:** anything outside the protocol's own source. A macro cannot see the layout of a type that a requirement mentions or the requirements of an inherited protocol, so changing those still needs a rebuild that nothing enforces. Members inside an `#if` in the protocol body hash the same whichever branch compiles.
+- **Compared:** the plugin against the interface module that is loaded. A host executable is not checked against the interface module it ships with; build those together.
+- **Handwritten specs** that conform to `DyLibPluginSpec` directly report `0` on both sides unless they implement `interfaceFingerprint`.
+
+`version:` is still there for a deliberate break: `@DyLibInterface(version: 2)` and `@DyLibExport(Animal.self, version: 2)` change the symbol to `__dylib_entry_Animal_v2`, so an older plugin fails at step 1 with `symbolNotFound`. Swift library evolution does not relax step 4: the fingerprint is compared whether or not the interface module is resilient, so an edit that library evolution would make ABI-compatible (a new requirement with a default implementation, say) still refuses plugins built before it, and a generated spec has no switch to turn the comparison off. To keep independently built plugins loading across such an edit, use a handwritten spec in place of `@DyLibInterface`; it reports `0` on both sides, so nothing is compared.
 
 ## What happens on the first call
 
@@ -169,7 +189,7 @@ Dynasty keeps the idea and replaces the infrastructure with language features ev
 | String lookups (`NSClassFromString`) fail across unloaded dylibs | No string lookup: macro-derived C entry symbols and typed `PluginSpec`s |
 | Helper call with a hand-written dylib enum, wrong value fails at runtime | `@DyLibConnect` plus a generated lazy proxy: `DogPlugin.instance.speak()`, loading is invisible |
 | Custom build system (Buck) plus codegen for the dylib map and plugin registry | Swift macros generate the glue inside stock SwiftPM and Xcode |
-| Build-time plugin validation | Compiler-checked conformance, derived symbols, and typed dependencies, plus runtime magic, ABI, and identity checks |
+| Build-time plugin validation | Compiler-checked conformance, derived symbols, and typed dependencies, plus runtime magic, ABI, interface fingerprint, and identity checks |
 | Non-idiomatic, generated registry hard to find | Plain Swift protocols, and generated code is one **Expand Macro** away |
 
 Steve Dao's DyLibRuntimeLoader, which Dynasty is based on, mimicked the 2016 stage: handwritten `@_cdecl` strings and untyped casts. Dynasty is the 2018 stage, without the custom build system.
@@ -317,7 +337,8 @@ All loader failures are `DyLibError`:
 | `failedToOpen(path:reason:)` | `dlopen` cannot open an image, for example because the path is missing or the binary is incompatible. |
 | `symbolNotFound(symbol:path:)` | The image opened, but the derived entry symbol is absent (wrong interface, or a version mismatch). |
 | `invalidEntry(symbol:path:)` | The entry returned a header with the wrong magic value. |
-| `abiMismatch(expected:found:)` | The plugin's entry reports a different `DyLibABI` version from the runtime. |
+| `abiMismatch(expected:found:)` | The plugin was compiled for a different entry ABI than the host's runtime reads, usually because it was built with another Dynasty version. |
+| `interfaceMismatch(interface:path:expected:found:)` | The plugin was compiled against a different body of the interface protocol than the loaded interface module declares. Rebuild the plugin. |
 | `specTypeMismatch(expected:found:)` | The spec metadata is not identical to the host's, or the factory value cannot be cast to the interface. This catches wrong-spec entries and duplicated interface modules. |
 | `dependencyCycle(path:)` | A `DyLibLibrary` dependency graph contains a cycle. |
 | `notLoaded(path:)` | An operation received a closed, stale, or otherwise unregistered handle. |
@@ -366,6 +387,14 @@ DYLIB_DEV=1 swift test
 
 `DYLIB_DEV=1` adds test targets, test-only dependencies, and unsafe linker flags only for maintainers, keeping them out of consumers' dependency resolution.
 
+Two harnesses build separate packages into real dylibs and run a host against them:
+
+```sh
+Tests/BoundaryHarness/run.sh   # stale plugins (older members, older where clause) and a pre-ABI-2 plugin are refused, not called
+                               # (pass `release` to build everything with -c release; the default is debug)
+Tests/LoggerHarness/run.sh     # load logging across a host and its plugins
+```
+
 ### Differences from DyLibRuntimeLoader
 
 Steve Dao's [DyLibRuntimeLoader](https://github.com/duyquang91/DyLibRuntimeLoader) proved the core idea: put an implementation in a framework, open it with `dlopen`, and get an instance back through a C entry point. Dynasty keeps that idea and changes how each side of the boundary is written and checked:
@@ -375,9 +404,9 @@ Steve Dao's [DyLibRuntimeLoader](https://github.com/duyquang91/DyLibRuntimeLoade
 | Exporting an implementation | A handwritten `@_cdecl("symbol")` function that returns `dyLibCreator(factory:forType:)` | `@DyLibExport(Interface.self)` generates the entry point |
 | Entry symbol | A string typed separately on each side, so a typo fails only at runtime | Derived from the protocol name and version on both sides |
 | Loading | An explicit `dyLibLoad(withSymbol:fromFramework:forType:)` call before first use | `@DyLibConnect` gives a lazy `instance` that loads on its first call |
-| Crossing the boundary | The host casts the raw pointer to the type it asked for, unchecked | A C-layout header checked for magic, ABI version, and spec identity before any cast |
+| Crossing the boundary | The host casts the raw pointer to the type it asked for, unchecked | A C-layout header checked for magic, ABI version, interface fingerprint, and spec identity before any cast |
 | Wrong type or duplicated interface module | Undefined behavior | `specTypeMismatch` |
-| Interface changes | No versioning | `version:` on both sides, so a stale plugin fails with `symbolNotFound` |
+| Interface changes | No versioning | A fingerprint of the protocol body is compiled into each plugin, so a stale plugin fails with `interfaceMismatch`; `version:` marks deliberate breaks |
 | Dependencies between images | Opened by hand, in the right order | Typed `dependencies:`, opened in topological order with cycle detection |
 | Open flags | `RTLD_LAZY` | `RTLD_NOW \| RTLD_LOCAL \| RTLD_FIRST` by default |
 | Image lifetime | `dlclose` right after creating the instance, even though its code still lives in the image | Kept loaded in one process-wide registry, keyed by canonical path and reference-counted; closed only through an explicit `close` |

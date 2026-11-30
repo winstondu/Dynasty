@@ -44,6 +44,61 @@ private enum PluginNaming {
     static func exportFunctionName(for concreteName: String) -> String {
         "__dylib_export_\(concreteName)"
     }
+
+    /// The entry header ABI that `@DyLibExport` compiles into a plugin. It is
+    /// a literal in the expansion on purpose: the plugin must report what it
+    /// was built with, not what the runtime it meets at load time says.
+    /// Keep in step with `DyLibABI.current` in Dynasty.
+    static let entryABI = 2
+}
+
+/// A stable hash of what a protocol requires, so that a plugin compiled
+/// against one body of the protocol can be told apart from another.
+private enum InterfaceFingerprint {
+    /// Covers the protocol's name, its primary associated types, its
+    /// inheritance clause, its `where` clause, its attributes, and every
+    /// member in declaration order (the order fixes the witness table layout).
+    /// Whitespace and comments do not count; anything else does, so a change
+    /// that happens to be ABI-compatible still asks for a plugin rebuild.
+    static func literal(for declaration: ProtocolDeclSyntax) -> String {
+        var parts = [declaration.name.text]
+        if let primaryAssociatedTypes = declaration.primaryAssociatedTypeClause {
+            parts.append(tokens(of: primaryAssociatedTypes))
+        }
+        if let inheritance = declaration.inheritanceClause {
+            parts.append(tokens(of: inheritance))
+        }
+        // `where Self: Named` is inheritance by another spelling: it adds a
+        // slot to the witness table, and `Self: AnyObject` changes the layout
+        // of `any P` itself.
+        if let whereClause = declaration.genericWhereClause {
+            parts.append(tokens(of: whereClause))
+        }
+        // `@MainActor` isolates every requirement and `@objc` changes how
+        // `any P` is represented. `@DyLibInterface` itself is left out: its
+        // arguments say what to generate, not what the protocol requires.
+        parts += declaration.attributes
+            .filter { attribute in
+                let name = attribute.as(AttributeSyntax.self)?.attributeName.trimmedDescription
+                return name?.split(separator: ".").last != "DyLibInterface"
+            }
+            .map { tokens(of: $0) }
+        parts += declaration.memberBlock.members.map { tokens(of: $0.decl) }
+
+        // FNV-1a, 64-bit: the same input must hash the same in every compiler
+        // run, which rules out `Hasher`.
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in parts.joined(separator: "\n").utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        // Zero means "no fingerprint" on a handwritten spec.
+        return "0x" + String(max(hash, 1), radix: 16)
+    }
+
+    private static func tokens(of node: some SyntaxProtocol) -> String {
+        node.tokens(viewMode: .sourceAccurate).map(\.text).joined(separator: " ")
+    }
 }
 
 private enum MacroArguments {
@@ -222,10 +277,14 @@ public struct DyLibInterfaceMacro: PeerMacro {
         let proxyName = PluginNaming.proxyName(for: protocolName)
         let symbol = PluginNaming.symbolName(for: protocolName, version: version)
         let availability = availabilityPrefix(protocolDeclaration.attributes)
+        // Emitted into every module that reads it, so a plugin's entry holds
+        // the fingerprint of the interface the plugin was compiled against.
+        let fingerprint = InterfaceFingerprint.literal(for: protocolDeclaration)
         let spec = DeclSyntax(stringLiteral: """
         \(availability)public enum \(specName): DyLibPluginSpec {
             public typealias Interface = any \(protocolName)
             public static var symbolName: String { "\(symbol)" }
+            @_alwaysEmitIntoClient public static var interfaceFingerprint: UInt64 { \(fingerprint) }
             public static func load(from path: String) throws -> any \(protocolName) {
                 try DyLibLoader.shared.load(\(specName).self, from: path)
             }
@@ -502,7 +561,12 @@ public struct DyLibExportMacro: PeerMacro {
         return [DeclSyntax(stringLiteral: """
         @_cdecl("\(symbol)")
         public func \(functionName)() -> UnsafeMutableRawPointer {
-            dyLibMakeEntry(spec: \(specName).self, factory: { \(concreteName)() as any \(interfaceName) })
+            dyLibMakeEntry(
+                spec: \(specName).self,
+                abiVersion: \(PluginNaming.entryABI),
+                interfaceFingerprint: \(specName).interfaceFingerprint,
+                factory: { \(concreteName)() as any \(interfaceName) }
+            )
         }
         """)]
     }

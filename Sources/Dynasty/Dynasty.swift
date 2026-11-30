@@ -4,10 +4,26 @@ import Foundation
 public protocol DyLibPluginSpec {
     associatedtype Interface
     static var symbolName: String { get }
+    /// A hash of the interface's requirements, as the module that declares the
+    /// spec was compiled. `@DyLibInterface` generates it; a plugin's entry
+    /// carries the value the plugin was compiled against, and a load fails
+    /// with `DyLibError.interfaceMismatch` when the two differ.
+    static var interfaceFingerprint: UInt64 { get }
+}
+
+public extension DyLibPluginSpec {
+    /// Handwritten specs have no fingerprint, so both sides report zero.
+    static var interfaceFingerprint: UInt64 { 0 }
 }
 
 public enum DyLibABI {
-    public static let current: Int32 = 1
+    /// The entry header layout this runtime reads. `@DyLibExport` writes the
+    /// same number as a literal into each plugin, so keep the two in step
+    /// (`PluginNaming.entryABI` in DynastyMacros).
+    ///
+    /// - 1: `magic`, `abiVersion`, `box`.
+    /// - 2: adds `interfaceFingerprint`; the plugin supplies `abiVersion`.
+    public static let current: Int32 = 2
 }
 
 final class DyLibPluginEntry {
@@ -26,19 +42,38 @@ final class DyLibPluginEntry {
 public struct DyLibEntryHeader {
     public static let expectedMagic: UInt32 = 0x4459_4C42 // "DYLB"
 
+    // `magic` and `abiVersion` never move. Everything after them belongs to
+    // the ABI that `abiVersion` names, so the host reads those two first.
     public var magic: UInt32
     public var abiVersion: Int32
     public var box: UnsafeMutableRawPointer
+    /// Since ABI 2: the plugin's compiled-in `DyLibPluginSpec.interfaceFingerprint`.
+    public var interfaceFingerprint: UInt64
 
-    public init(magic: UInt32, abiVersion: Int32, box: UnsafeMutableRawPointer) {
+    public init(
+        magic: UInt32,
+        abiVersion: Int32,
+        box: UnsafeMutableRawPointer,
+        interfaceFingerprint: UInt64 = 0
+    ) {
         self.magic = magic
         self.abiVersion = abiVersion
         self.box = box
+        self.interfaceFingerprint = interfaceFingerprint
     }
 }
 
+/// Builds the header a plugin's entry point returns.
+///
+/// `abiVersion` and `interfaceFingerprint` describe what the plugin was
+/// compiled against, so the caller must pass values fixed in its own image:
+/// `@DyLibExport` passes a literal and the spec's emit-into-client
+/// fingerprint. This function runs in the runtime that host and plugin share,
+/// so it must not fill either in itself.
 public func dyLibMakeEntry<S: DyLibPluginSpec>(
     spec: S.Type,
+    abiVersion: Int32,
+    interfaceFingerprint: UInt64,
     factory: @escaping () -> S.Interface
 ) -> UnsafeMutableRawPointer {
     let box = Unmanaged.passRetained(
@@ -48,11 +83,24 @@ public func dyLibMakeEntry<S: DyLibPluginSpec>(
     header.initialize(
         to: DyLibEntryHeader(
             magic: DyLibEntryHeader.expectedMagic,
-            abiVersion: DyLibABI.current,
-            box: box
+            abiVersion: abiVersion,
+            box: box,
+            interfaceFingerprint: interfaceFingerprint
         )
     )
     return UnsafeMutableRawPointer(header)
+}
+
+/// The ABI 1 entry builder. Plugins compiled before ABI 2 still call this
+/// symbol, so it stays and reports the ABI they were built for; the host then
+/// rejects them with `abiMismatch`. New code that calls it, such as an entry
+/// point written by hand, is rejected the same way.
+@available(*, deprecated, message: "An entry built with this reports ABI 1 and every current loader refuses it with abiMismatch. Use @DyLibExport; an entry written by hand calls dyLibMakeEntry(spec:abiVersion:interfaceFingerprint:factory:) with abiVersion: 2 as a literal (not DyLibABI.current) and interfaceFingerprint: <Spec>.interfaceFingerprint")
+public func dyLibMakeEntry<S: DyLibPluginSpec>(
+    spec: S.Type,
+    factory: @escaping () -> S.Interface
+) -> UnsafeMutableRawPointer {
+    dyLibMakeEntry(spec: spec, abiVersion: 1, interfaceFingerprint: 0, factory: factory)
 }
 
 /// Native `dlopen` options. `.first` confines `dlsym(handle, ...)` to that
@@ -106,6 +154,9 @@ public enum DyLibError: Error, Equatable {
     case symbolNotFound(symbol: String, path: String)
     case invalidEntry(symbol: String, path: String)
     case abiMismatch(expected: Int32, found: Int32)
+    /// The plugin at `path` was compiled against a different body of
+    /// `interface` than the loaded interface module declares.
+    case interfaceMismatch(interface: String, path: String, expected: UInt64, found: UInt64)
     case specTypeMismatch(expected: String, found: String)
     case dependencyCycle(path: [String])
     case notLoaded(path: String)
@@ -124,7 +175,9 @@ extension DyLibError: LocalizedError {
         case .invalidEntry(let symbol, let path):
             return "Symbol \(symbol) in dynamic library at \(path) returned an invalid DyLib entry header"
         case .abiMismatch(let expected, let found):
-            return "Dynamic library ABI mismatch: expected \(expected), found \(found)"
+            return "Dynamic library ABI mismatch: expected \(expected), found \(found). Rebuild the plugin with the Dynasty version the host uses."
+        case .interfaceMismatch(let interface, let path, let expected, let found):
+            return "Plugin at \(path) was compiled against a different definition of \(interface) (fingerprint 0x\(String(found, radix: 16)); the loaded interface has 0x\(String(expected, radix: 16))). Rebuild the plugin against the current interface."
         case .specTypeMismatch(let expected, let found):
             return "Plugin spec type mismatch: expected \(expected), found \(found). The interface module may have been statically duplicated or the plugin was built against a different interface version."
         case .dependencyCycle(let path):
@@ -246,18 +299,47 @@ public final class DyLibLoader: @unchecked Sendable {
                 fromByteOffset: MemoryLayout<DyLibEntryHeader>.offset(of: \.abiVersion)!,
                 as: Int32.self
             )
+            guard abiVersion == DyLibABI.current else {
+                if abiVersion == 1 {
+                    // ABI 1 is this runtime's own earlier layout (magic,
+                    // abiVersion, box), built by `dyLibMakeEntry`, so what it
+                    // allocated is known: free the header and release the box.
+                    // Nothing past `box` is read.
+                    let box = UnsafeRawPointer(rawHeader).load(
+                        fromByteOffset: MemoryLayout<DyLibEntryHeader>.offset(of: \.box)!,
+                        as: UnsafeMutableRawPointer.self
+                    )
+                    rawHeader.deallocate()
+                    Unmanaged<DyLibPluginEntry>.fromOpaque(box).release()
+                }
+                // Nothing is known about any other ABI's layout, so that
+                // header is neither read further nor freed. Leaking it is the
+                // price of not guessing at a foreign layout.
+                throw DyLibError.abiMismatch(expected: DyLibABI.current, found: abiVersion)
+            }
             let box = UnsafeRawPointer(rawHeader).load(
                 fromByteOffset: MemoryLayout<DyLibEntryHeader>.offset(of: \.box)!,
                 as: UnsafeMutableRawPointer.self
             )
-            // A valid magic means dyLibMakeEntry allocated this header and
+            let fingerprint = UnsafeRawPointer(rawHeader).load(
+                fromByteOffset: MemoryLayout<DyLibEntryHeader>.offset(of: \.interfaceFingerprint)!,
+                as: UInt64.self
+            )
+            // A matching ABI means dyLibMakeEntry allocated this header and
             // transferred ownership; all fields are read, so free it now.
             rawHeader.deallocate()
-            if abiVersion != DyLibABI.current {
-                Unmanaged<DyLibPluginEntry>.fromOpaque(box).release()
-                throw DyLibError.abiMismatch(expected: DyLibABI.current, found: abiVersion)
-            }
             let entry = Unmanaged<DyLibPluginEntry>.fromOpaque(box).takeRetainedValue()
+            // Checked before any instance exists: a plugin built against
+            // another body of the protocol has a witness table the host
+            // would misread.
+            guard fingerprint == S.interfaceFingerprint else {
+                throw DyLibError.interfaceMismatch(
+                    interface: String(describing: S.Interface.self),
+                    path: handle.path,
+                    expected: S.interfaceFingerprint,
+                    found: fingerprint
+                )
+            }
             let expectedName = String(describing: S.self)
             let foundName = String(describing: entry.specType)
             guard ObjectIdentifier(entry.specType) == ObjectIdentifier(S.self) else {

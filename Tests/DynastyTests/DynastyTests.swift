@@ -142,7 +142,7 @@ private enum ResultOnlyLogger: DyLibLoadLogger {
     }
 
     @Test func makeEntryUsesValidatedBoundaryHeader() {
-        let rawHeader = dyLibMakeEntry(spec: HeaderTestSpec.self) { "value" }
+        let rawHeader = dyLibMakeEntry(spec: HeaderTestSpec.self, abiVersion: DyLibABI.current, interfaceFingerprint: 7) { "value" }
         let header = rawHeader.load(as: DyLibEntryHeader.self)
         #expect(header.magic == DyLibEntryHeader.expectedMagic)
         #expect(header.abiVersion == DyLibABI.current)
