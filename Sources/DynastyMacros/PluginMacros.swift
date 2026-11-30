@@ -356,7 +356,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
 
         /// swift-syntax 604 keeps every modifier of an accessor in `modifiers`
         /// and deprecates `modifier`, which returns only the first, so
-        /// `nonisolated mutating get` would read as not mutating. Earlier
+        /// `borrowing mutating get` would read as not mutating. Earlier
         /// versions have only `modifier`.
         private static func isMutating(_ accessor: AccessorDeclSyntax) -> Bool {
             #if canImport(SwiftSyntax604)
