@@ -1,5 +1,7 @@
 .dist/
 .dist.err
+.dist-*/
+.dist-*.err
 .build/
 */.build/
 */.build-stale/
