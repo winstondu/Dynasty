@@ -196,6 +196,20 @@ Steve Dao's DyLibRuntimeLoader, which Dynasty is based on, mimicked the 2016 sta
 
 ## Usage patterns
 
+**Plugins for a global-actor interface.** The factory that `@DyLibExport` generates calls `init()` on whichever thread loads the plugin, outside any actor, so that initializer must be nonisolated. A type that conforms to a `@MainActor` interface in its declaration infers `@MainActor` for its members, `init()` included, and a plain `public init() {}` then fails to compile with "call to main actor-isolated initializer 'init()' in a synchronous nonisolated context", reported inside the expansion. The macro cannot see the interface's isolation, so it does not diagnose this itself; the two lines of the expansion that the compiler prints above that error say why and what to write. Declare the initializer `nonisolated public init()`. The requirements still run on the interface's actor.
+
+```swift
+@DyLibInterface
+@MainActor
+public protocol Screen { func title() -> String }
+
+@DyLibExport(Screen.self)
+public struct Home: Screen {
+    nonisolated public init() {}
+    public func title() -> String { "Home" }
+}
+```
+
 **Plugins that load plugins.** A connection works anywhere, including inside a plugin. The demo's `Cat` and `Dog` each lazily load a `Trick` plugin only when they speak (`Mouse` uses none):
 
 ```swift
@@ -400,13 +414,14 @@ DYLIB_DEV=1 swift test
 
 `DYLIB_DEV=1` adds test targets, test-only dependencies, and unsafe linker flags only for maintainers, keeping them out of consumers' dependency resolution.
 
-Three harnesses check what `swift test` cannot hold. The boundary and logger harnesses build separate packages into real dylibs and run a host against them; the proxy harness builds code that must not compile and checks the compiler's errors:
+Four harnesses check what `swift test` cannot hold. The boundary and logger harnesses build separate packages into real dylibs and run a host against them; the proxy and export harnesses build code that must not compile and check the compiler's errors:
 
 ```sh
 Tests/BoundaryHarness/run.sh   # stale plugins (older members, older where clause) and a pre-ABI-2 plugin are refused, not called
                                # (pass `release` to build everything with -c release; the default is debug)
 Tests/LoggerHarness/run.sh     # load logging across a host and its plugins
 Tests/ProxyHarness/run.sh      # connecting to an interface without a proxy fails with an error that says why
+Tests/ExportHarness/run.sh     # a plugin for a @MainActor interface with a plain init() fails, and the output names the fix
 ```
 
 ### Differences from DyLibRuntimeLoader

@@ -808,6 +808,13 @@ public struct DyLibExportMacro: PeerMacro {
         let specName = PluginNaming.qualifiedSpecName(for: interfaceName)
         let symbol = PluginNaming.symbolName(for: protocolName, version: version)
         let functionName = PluginNaming.exportFunctionName(for: concreteName)
+        // The loader calls the factory synchronously on whichever thread loads
+        // the plugin, so `init()` must be callable outside any actor. A type
+        // conforming to a global-actor interface infers that actor for its
+        // `init()`, and the compiler then reports the call below with no word
+        // about why it is nonisolated. The macro cannot see the interface's
+        // isolation, so the reason and the fix travel in the expansion, in the
+        // two lines above the call that the compiler prints with that error.
         return [DeclSyntax(stringLiteral: """
         @_cdecl("\(symbol)")
         public func \(functionName)() -> UnsafeMutableRawPointer {
@@ -815,7 +822,11 @@ public struct DyLibExportMacro: PeerMacro {
                 spec: \(specName).self,
                 abiVersion: \(PluginNaming.entryABI),
                 interfaceFingerprint: \(specName).interfaceFingerprint,
-                factory: { \(concreteName)() as any \(interfaceName) }
+                factory: {
+                    // @DyLibExport creates \(concreteName) on the thread that loads it, outside any actor.
+                    // If this init() is actor-isolated, declare it `nonisolated public init()`.
+                    \(concreteName)() as any \(interfaceName)
+                }
             )
         }
         """)]

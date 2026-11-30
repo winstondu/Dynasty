@@ -286,6 +286,8 @@ private func assertExpansion(
                     abiVersion: 2,
                     interfaceFingerprint: AnimalPluginSpec.interfaceFingerprint,
                     factory: {
+                        // @DyLibExport creates Cat on the thread that loads it, outside any actor.
+                        // If this init() is actor-isolated, declare it `nonisolated public init()`.
                         Cat() as any Animal
                     }
                 )
@@ -348,6 +350,8 @@ private func assertExpansion(
                     abiVersion: 2,
                     interfaceFingerprint: Namespace.AnimalPluginSpec.interfaceFingerprint,
                     factory: {
+                        // @DyLibExport creates Cat on the thread that loads it, outside any actor.
+                        // If this init() is actor-isolated, declare it `nonisolated public init()`.
                         Cat() as any Namespace.Animal
                     }
                 )
@@ -478,6 +482,8 @@ private func assertExpansion(
                     abiVersion: 2,
                     interfaceFingerprint: AnimalPluginSpec.interfaceFingerprint,
                     factory: {
+                        // @DyLibExport creates Cat on the thread that loads it, outside any actor.
+                        // If this init() is actor-isolated, declare it `nonisolated public init()`.
                         Cat() as any Animal
                     }
                 )
