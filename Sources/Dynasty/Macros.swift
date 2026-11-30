@@ -8,7 +8,7 @@ public macro DyLibInterface(version: Int = 1, proxy: Bool = true) =
 public macro DyLibExport(_ interface: Any.Type, version: Int = 1) =
     #externalMacro(module: "DynastyMacros", type: "DyLibExportMacro")
 
-@attached(member, names: named(library), named(instance), named(loadIfNeeded), named(isLoaded), named(_dylibLazy), named(withOverride), named(overrideForPreviews))
+@attached(member, names: named(library), named(instance), named(loadIfNeeded), named(preload), named(isLoaded), named(_dylibLazy), named(withOverride), named(overrideForPreviews))
 @attached(extension, conformances: DyLibPluginConnection, names: named(Interface))
 public macro DyLibConnect(
     _ interface: Any.Type,

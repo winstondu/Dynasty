@@ -1,5 +1,5 @@
-// Regression tests for what `@DyLibConnect` generates for a fallback and for
-// overrides.
+// Regression tests for what `@DyLibConnect` generates for a fallback, for
+// overrides and for preloading.
 //
 // Each case names one thing a connection declaration must turn into. They
 // check the generated text; `Tests/DynastyProxyTests/ConnectionSeamTests.swift`
@@ -141,6 +141,22 @@ import Testing
         let dog = try connection(attribute)
 
         #expect(dog.member("instance")?.contains("AnimalLazyProxy {") == true)
+    }
+}
+
+@Suite struct ConnectPreloadTests {
+    @Test(arguments: [
+        #"@DyLibConnect(Animal.self, framework: "Dog")"#,
+        #"@DyLibConnect(Animal.self, framework: "Dog", fallback: NoAnimal.self)"#,
+    ])
+    func everyConnectionCanBePreloaded(_ attribute: String) throws {
+        let dog = try connection(attribute)
+
+        #expect(dog.member("preload") == """
+        public static func preload() async throws {
+            try await _dylibLazy.preload()
+        }
+        """)
     }
 }
 

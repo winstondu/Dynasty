@@ -1,5 +1,5 @@
-// Regression tests for the fallback and the overrides of real `@DyLibConnect`
-// connections.
+// Regression tests for the fallback, the overrides and the preloading of real
+// `@DyLibConnect` connections.
 //
 // Every connection here names a framework that does not exist, so each load
 // fails the way a missing plugin does and no dylib is ever opened. The target
@@ -107,6 +107,53 @@ enum IsolatedWithFallback {}
         defer { TranslatorWithFallback.overrideForPreviews(nil) }
 
         #expect(TranslatorWithFallback.instance.translate("hello") == "hello")
+    }
+}
+
+@Suite struct ConnectionPreloadTests {
+    @Test func preloadingAMissingPluginThrowsWithoutAFallback() async {
+        await #expect(throws: DyLibError.self) { try await TranslatorWithoutFallback.preload() }
+    }
+
+    @Test func preloadingAMissingPluginThrowsWithAFallbackToo() async {
+        await #expect(throws: DyLibError.self) { try await TranslatorWithFallback.preload() }
+
+        #expect(TranslatorWithFallback.instance.translate("hello") == "hello")
+    }
+
+    @Test @MainActor func aMainActorCallerCanAwaitAPreload() async {
+        let screen = Screen()
+
+        do {
+            try await TranslatorWithoutFallback.preload()
+            screen.title = "ready"
+        } catch {
+            screen.title = "unavailable"
+        }
+
+        #expect(screen.title == "unavailable")
+    }
+
+    @Test func preloadingUnderAnOverrideLoadsNothing() async throws {
+        try await TranslatorWithoutFallback.withOverride(Shouting()) {
+            try await TranslatorWithoutFallback.preload()
+        }
+
+        #expect(!TranslatorWithoutFallback.isLoaded)
+    }
+
+    @Test func severalConnectionsArePreloadedTogether() async {
+        await #expect(throws: DyLibError.self) {
+            try await DyLibConnections.preload(TranslatorWithFallback.self, IsolatedWithFallback.self)
+        }
+    }
+
+    @Test func overriddenConnectionsAreSkippedWhenPreloadingSeveral() async throws {
+        try await TranslatorWithFallback.withOverride(Shouting()) {
+            try await TranslatorWithoutFallback.withOverride(Shouting()) {
+                try await DyLibConnections.preload(TranslatorWithFallback.self, TranslatorWithoutFallback.self)
+            }
+        }
     }
 }
 

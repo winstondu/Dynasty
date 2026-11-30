@@ -36,6 +36,7 @@ private let goldenBasic: [String] = [
     "private static let _dylibLazy = DyLibLazyPlugin<AnimalPluginSpec>(library: {\n        library\n    })",
     "public static var instance: any Animal {\n    AnimalLazyProxy {\n        try _dylibLazy.loadIfNeeded()\n    }\n}",
     "public static func loadIfNeeded() throws -> any Animal {\n    try _dylibLazy.loadIfNeeded()\n}",
+    "public static func preload() async throws {\n    try await _dylibLazy.preload()\n}",
     "public static var isLoaded: Bool {\n    _dylibLazy.isLoaded\n}",
 ] + overrideMembers(for: "any Animal")
 
@@ -44,6 +45,7 @@ private let goldenFull: [String] = [
     "private static let _dylibLazy = DyLibLazyPlugin<NS.AnimalPluginSpec>(library: {\n        library\n    })",
     "public static var instance: any NS.Animal {\n    NS.AnimalLazyProxy {\n        try _dylibLazy.loadIfNeeded()\n    }\n}",
     "public static func loadIfNeeded() throws -> any NS.Animal {\n    try _dylibLazy.loadIfNeeded()\n}",
+    "public static func preload() async throws {\n    try await _dylibLazy.preload()\n}",
     "public static var isLoaded: Bool {\n    _dylibLazy.isLoaded\n}",
 ] + overrideMembers(for: "any NS.Animal")
 

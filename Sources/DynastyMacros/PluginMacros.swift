@@ -884,6 +884,11 @@ public struct DyLibConnectMacro: MemberMacro, ExtensionMacro {
             }
             """),
             DeclSyntax(stringLiteral: """
+            public static func preload() async throws {
+                try await _dylibLazy.preload()
+            }
+            """),
+            DeclSyntax(stringLiteral: """
             public static var isLoaded: Bool {
                 _dylibLazy.isLoaded
             }

@@ -530,6 +530,10 @@ private func assertExpansion(
                     try _dylibLazy.loadIfNeeded()
                 }
 
+                public static func preload() async throws {
+                    try await _dylibLazy.preload()
+                }
+
                 public static var isLoaded: Bool {
                     _dylibLazy.isLoaded
                 }
@@ -589,6 +593,10 @@ private func assertExpansion(
                     try _dylibLazy.loadIfNeeded()
                 }
 
+                public static func preload() async throws {
+                    try await _dylibLazy.preload()
+                }
+
                 public static var isLoaded: Bool {
                     _dylibLazy.isLoaded
                 }
@@ -642,6 +650,10 @@ private func assertExpansion(
 
                 public static func loadIfNeeded() throws -> any Animal {
                     try _dylibLazy.loadIfNeeded()
+                }
+
+                public static func preload() async throws {
+                    try await _dylibLazy.preload()
                 }
 
                 public static var isLoaded: Bool {

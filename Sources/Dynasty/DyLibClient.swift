@@ -6,6 +6,7 @@ import Foundation
 /// and share its result. The connection's lock is held only to read or change
 /// its state, never while plugin code, a fallback's `init()` or a logger runs.
 /// A load that would have to wait for itself throws `DyLibError.reentrantLoad`.
+/// `preload()` starts that same load from async code without blocking.
 ///
 /// Two things can answer in the plugin's place. An override, set with
 /// `withOverride` or `overrideForPreviews`, answers before any load is tried.
@@ -97,6 +98,38 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         } catch {
             return fallbackInstance(makeFallback)
         }
+    }
+
+    /// Loads the plugin ahead of its first use without blocking the caller.
+    ///
+    /// The load runs on a background queue at the caller's priority while the
+    /// calling task is suspended, so this is safe to await on the main actor.
+    /// It is the same load a first use performs: a use that arrives while it
+    /// runs waits for it and shares its result, and the logger hears about it
+    /// once. Like `loadIfNeeded()` it throws when the load fails, fallback or
+    /// not, and tries again when called after a failure.
+    ///
+    /// Under an override nothing is loaded and this returns at once. A load
+    /// cannot be abandoned halfway, so cancelling the calling task does not
+    /// stop it; `preload()` returns when the load is over.
+    public func preload() async throws {
+        if activeOverride != nil || isLoaded {
+            return
+        }
+        // Read here: the queue's block does not run in this task.
+        let queue = DispatchQueue.global(qos: Self.qos(for: Task.currentPriority))
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            queue.async {
+                continuation.resume(with: Result { _ = try self.loadPlugin(retryingFailure: true) })
+            }
+        }
+    }
+
+    private static func qos(for priority: TaskPriority) -> DispatchQoS.QoSClass {
+        if priority >= .userInitiated { return .userInitiated }
+        if priority >= .medium { return .default }
+        if priority >= .utility { return .utility }
+        return .background
     }
 
     /// `retryingFailure: false` rethrows the last load's error instead of
@@ -323,7 +356,56 @@ public protocol DyLibPluginConnection {
 
     static var library: DyLibLibrary { get }
     static func loadIfNeeded() throws -> Interface
+    /// Loads the plugin ahead of its first use without blocking the caller.
+    /// See `DyLibLazyPlugin.preload()`.
+    static func preload() async throws
     static var isLoaded: Bool { get }
+}
+
+/// Operations on several `@DyLibConnect` connections at once.
+public enum DyLibConnections {
+    /// Preloads every connection listed, all at the same time, and returns
+    /// when all of them are done.
+    ///
+    /// One failure does not stop the others: every connection is attempted,
+    /// and then the error of the first one in the list that failed is thrown.
+    /// Each connection's `isLoaded` and logger tell them apart. Connections
+    /// with an active override are skipped, as they are by their own
+    /// `preload()`.
+    public static func preload(_ connections: any DyLibPluginConnection.Type...) async throws {
+        try await preload(connections)
+    }
+
+    /// Preloads every connection in `connections`.
+    public static func preload(_ connections: [any DyLibPluginConnection.Type]) async throws {
+        let failures = await withTaskGroup(of: (Int, (any Error)?).self) { group in
+            for (index, type) in connections.enumerated() {
+                let connection = Connection(type: type)
+                group.addTask {
+                    do {
+                        try await connection.type.preload()
+                        return (index, nil)
+                    } catch {
+                        return (index, error)
+                    }
+                }
+            }
+            var failures: [Int: any Error] = [:]
+            for await (index, error) in group {
+                failures[index] = error
+            }
+            return failures
+        }
+        if let first = failures.keys.min(), let error = failures[first] {
+            throw error
+        }
+    }
+
+    /// A connection is an enum used as a namespace, and a reference to such a
+    /// type is safe to hand to another task.
+    private struct Connection: @unchecked Sendable {
+        let type: any DyLibPluginConnection.Type
+    }
 }
 
 public extension DyLibLibrary {
