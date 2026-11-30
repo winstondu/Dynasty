@@ -117,6 +117,55 @@ private let editsThatNeedARebuild: [Edit] = [
             var name: String { get }
         }
         """),
+    Edit("the protocol gains a constraint on Self in a where clause", """
+        @DyLibInterface
+        public protocol Service where Self: Sendable {
+            func ping() -> String
+            func fetch(_ id: Int) -> String
+            var name: String { get }
+        }
+        """),
+    Edit("the protocol becomes class-constrained in a where clause", """
+        @DyLibInterface(proxy: false)
+        public protocol Service where Self: AnyObject {
+            func ping() -> String
+            func fetch(_ id: Int) -> String
+            var name: String { get }
+        }
+        """),
+    Edit("the protocol gains a global actor", """
+        @DyLibInterface
+        @MainActor public protocol Service {
+            func ping() -> String
+            func fetch(_ id: Int) -> String
+            var name: String { get }
+        }
+        """),
+    Edit("the protocol gains a global actor ahead of the macro", """
+        @MainActor
+        @DyLibInterface
+        public protocol Service {
+            func ping() -> String
+            func fetch(_ id: Int) -> String
+            var name: String { get }
+        }
+        """),
+    Edit("the protocol becomes @objc", """
+        @DyLibInterface(proxy: false)
+        @objc public protocol Service {
+            func ping() -> String
+            func fetch(_ id: Int) -> String
+            var name: String { get }
+        }
+        """),
+    Edit("the protocol gains a primary associated type", """
+        @DyLibInterface(proxy: false)
+        public protocol Service<Element> {
+            func ping() -> String
+            func fetch(_ id: Int) -> String
+            var name: String { get }
+        }
+        """),
 ]
 
 // MARK: - Edits that leave the plugin valid
@@ -142,6 +191,14 @@ private let editsThatNeedNoRebuild: [Edit] = [
             ) -> String
 
             var name: String {get}
+        }
+        """),
+    Edit("the macro is written with its module name", """
+        @Dynasty.DyLibInterface
+        public protocol Service {
+            func ping() -> String
+            func fetch(_ id: Int) -> String
+            var name: String { get }
         }
         """),
     Edit("proxy generation is turned off", """
@@ -175,6 +232,14 @@ private let editsThatNeedNoRebuild: [Edit] = [
         let renamed = baseline.replacingOccurrences(of: "protocol Service", with: "protocol Other")
 
         #expect(try fingerprint(of: renamed) != fingerprint(of: baseline))
+    }
+
+    @Test func twoWhereClausesHaveDifferentFingerprints() throws {
+        // Each inherited protocol is a slot in the witness table.
+        let named = baseline.replacingOccurrences(of: "Service {", with: "Service where Self: Named {")
+        let aged = baseline.replacingOccurrences(of: "Service {", with: "Service where Self: Aged {")
+
+        #expect(try fingerprint(of: named) != fingerprint(of: aged))
     }
 
     @Test func theFingerprintIsCompiledIntoEveryModuleThatReadsIt() throws {

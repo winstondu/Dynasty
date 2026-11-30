@@ -55,15 +55,34 @@ private enum PluginNaming {
 /// A stable hash of what a protocol requires, so that a plugin compiled
 /// against one body of the protocol can be told apart from another.
 private enum InterfaceFingerprint {
-    /// Covers the protocol's name, its inheritance clause, and every member
-    /// in declaration order (the order fixes the witness table layout).
+    /// Covers the protocol's name, its primary associated types, its
+    /// inheritance clause, its `where` clause, its attributes, and every
+    /// member in declaration order (the order fixes the witness table layout).
     /// Whitespace and comments do not count; anything else does, so a change
     /// that happens to be ABI-compatible still asks for a plugin rebuild.
     static func literal(for declaration: ProtocolDeclSyntax) -> String {
         var parts = [declaration.name.text]
+        if let primaryAssociatedTypes = declaration.primaryAssociatedTypeClause {
+            parts.append(tokens(of: primaryAssociatedTypes))
+        }
         if let inheritance = declaration.inheritanceClause {
             parts.append(tokens(of: inheritance))
         }
+        // `where Self: Named` is inheritance by another spelling: it adds a
+        // slot to the witness table, and `Self: AnyObject` changes the layout
+        // of `any P` itself.
+        if let whereClause = declaration.genericWhereClause {
+            parts.append(tokens(of: whereClause))
+        }
+        // `@MainActor` isolates every requirement and `@objc` changes how
+        // `any P` is represented. `@DyLibInterface` itself is left out: its
+        // arguments say what to generate, not what the protocol requires.
+        parts += declaration.attributes
+            .filter { attribute in
+                let name = attribute.as(AttributeSyntax.self)?.attributeName.trimmedDescription
+                return name?.split(separator: ".").last != "DyLibInterface"
+            }
+            .map { tokens(of: $0) }
         parts += declaration.memberBlock.members.map { tokens(of: $0.decl) }
 
         // FNV-1a, 64-bit: the same input must hash the same in every compiler

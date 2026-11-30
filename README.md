@@ -138,12 +138,12 @@ Rebuild the plugin against the current interface.
 
 What the fingerprint covers, and what it cannot:
 
-- **Covered:** the protocol's name, its inheritance clause, and every member in declaration order, attributes included. Comments and whitespace do not count. Any other edit changes the fingerprint, including ones that happen to be ABI-compatible, such as renaming a parameter's internal name.
+- **Covered:** the protocol's name, its attributes (`@MainActor`, `@objc`, `@available`; not `@DyLibInterface` itself), its inheritance clause, its `where` clause, and every member in declaration order with the member's own attributes. Comments and whitespace do not count. Any other edit changes the fingerprint, including ones that happen to be ABI-compatible, such as renaming a parameter's internal name.
 - **Not covered:** anything outside the protocol's own source. A macro cannot see the layout of a type that a requirement mentions or the requirements of an inherited protocol, so changing those still needs a rebuild that nothing enforces. Members inside an `#if` in the protocol body hash the same whichever branch compiles.
 - **Compared:** the plugin against the interface module that is loaded. A host executable is not checked against the interface module it ships with; build those together.
 - **Handwritten specs** that conform to `DyLibPluginSpec` directly report `0` on both sides unless they implement `interfaceFingerprint`.
 
-`version:` is still there for a deliberate break: `@DyLibInterface(version: 2)` and `@DyLibExport(Animal.self, version: 2)` change the symbol to `__dylib_entry_Animal_v2`, so an older plugin fails at step 1 with `symbolNotFound`. Swift library evolution is the advanced alternative when independently built images must stay compatible.
+`version:` is still there for a deliberate break: `@DyLibInterface(version: 2)` and `@DyLibExport(Animal.self, version: 2)` change the symbol to `__dylib_entry_Animal_v2`, so an older plugin fails at step 1 with `symbolNotFound`. Swift library evolution does not relax step 4: the fingerprint is compared whether or not the interface module is resilient, so an edit that library evolution would make ABI-compatible (a new requirement with a default implementation, say) still refuses plugins built before it, and a generated spec has no switch to turn the comparison off. To keep independently built plugins loading across such an edit, use a handwritten spec in place of `@DyLibInterface`; it reports `0` on both sides, so nothing is compared.
 
 ## What happens on the first call
 
