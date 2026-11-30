@@ -454,6 +454,29 @@ private let notThePluginObject = "a proxy would be a different object from the p
         #expect(expansion.spec != nil, "The spec does not depend on the proxy")
     }
 
+    // swift-syntax 604 parses a list of modifiers on an accessor, and its
+    // deprecated `modifier` returns only the first, so `mutating` second in
+    // line would be missed and the getter forwarded. Earlier swift-syntax
+    // parses one modifier per accessor; the second one makes this not an
+    // accessor block at all, and the requirement is still rejected, for that
+    // reason. (`nonisolated` is not an accessor modifier in any version, so
+    // `nonisolated mutating get` takes that second path everywhere.)
+    @Test func aMutatingGetterIsRejectedWhenAnotherModifierComesFirst() throws {
+        let expansion = try expandInterface(
+            "@DyLibInterface public protocol Service { var next: Int { borrowing mutating get } }"
+        )
+        #if canImport(SwiftSyntax604)
+        let reason = "requirement 'next': mutating getters are unsupported"
+        #else
+        let reason = "requirement 'next': only get-only requirements are supported"
+        #endif
+        #expect(expansion.diagnostics == [
+            "@DyLibInterface cannot generate a lazy proxy for \(reason). "
+                + "Mark the interface @DyLibInterface(proxy: false) to suppress proxy generation."
+        ])
+        #expect(expansion.proxy == nil)
+    }
+
     @Test func proxyFalseSilencesEveryRejection() throws {
         for example in rejectedInterfaces {
             let expansion = try expandInterface("@DyLibInterface(proxy: false) \(example.protocolSource)")

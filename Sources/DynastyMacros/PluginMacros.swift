@@ -347,11 +347,23 @@ public struct DyLibInterfaceMacro: PeerMacro {
                 self = .unsupported(
                     "settable requirements are unsupported, because a write through the proxy would be lost on a value-type plugin"
                 )
-            } else if getter.modifier?.name.text == "mutating" {
+            } else if Self.isMutating(getter) {
                 self = .unsupported("mutating getters are unsupported")
             } else {
                 self = .getter(getter)
             }
+        }
+
+        /// swift-syntax 604 keeps every modifier of an accessor in `modifiers`
+        /// and deprecates `modifier`, which returns only the first, so
+        /// `nonisolated mutating get` would read as not mutating. Earlier
+        /// versions have only `modifier`.
+        private static func isMutating(_ accessor: AccessorDeclSyntax) -> Bool {
+            #if canImport(SwiftSyntax604)
+            accessor.modifiers.contains { $0.name.text == "mutating" }
+            #else
+            accessor.modifier?.name.text == "mutating"
+            #endif
         }
     }
 
