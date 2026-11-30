@@ -1,6 +1,7 @@
 // Adversarial macro tests for `@DyLibConnect(..., logger:)`.
 // Golden strings below were captured from ad55dba (pre-logger) and must not change
-// when `logger:` is omitted.
+// when `logger:` is omitted. The override members were added after them; see
+// `ConnectFallbackAndOverrideTests`.
 
 import SwiftDiagnostics
 import SwiftParser
@@ -36,7 +37,7 @@ private let goldenBasic: [String] = [
     "public static var instance: any Animal {\n    AnimalLazyProxy {\n        try _dylibLazy.loadIfNeeded()\n    }\n}",
     "public static func loadIfNeeded() throws -> any Animal {\n    try _dylibLazy.loadIfNeeded()\n}",
     "public static var isLoaded: Bool {\n    _dylibLazy.isLoaded\n}",
-]
+] + overrideMembers(for: "any Animal")
 
 private let goldenFull: [String] = [
     "public static var library: DyLibLibrary {\n    .framework(\"AnimalImplementation\", bundle: .main, dependencies: [TrickPlugin.library])\n}",
@@ -44,7 +45,20 @@ private let goldenFull: [String] = [
     "public static var instance: any NS.Animal {\n    NS.AnimalLazyProxy {\n        try _dylibLazy.loadIfNeeded()\n    }\n}",
     "public static func loadIfNeeded() throws -> any NS.Animal {\n    try _dylibLazy.loadIfNeeded()\n}",
     "public static var isLoaded: Bool {\n    _dylibLazy.isLoaded\n}",
-]
+] + overrideMembers(for: "any NS.Animal")
+
+private func overrideMembers(for interface: String) -> [String] {
+    [
+        "public static func withOverride<R>(_ implementation: \(interface), operation: () throws -> R) rethrows -> R {\n"
+            + "    try _dylibLazy.withOverride(implementation, operation: operation)\n}",
+        "public static func withOverride<R>(\n    _ implementation: \(interface),\n"
+            + "    isolation: isolated (any Actor)? = #isolation,\n    operation: () async throws -> R\n"
+            + ") async rethrows -> R {\n"
+            + "    try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)\n}",
+        "public static func overrideForPreviews(_ implementation: (\(interface))?) {\n"
+            + "    _dylibLazy.overrideForPreviews(implementation)\n}",
+    ]
+}
 
 private let goldenExtension = "extension DogPlugin: DyLibPluginConnection {\n    public typealias Interface = any Animal\n}"
 

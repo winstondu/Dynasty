@@ -533,6 +533,22 @@ private func assertExpansion(
                 public static var isLoaded: Bool {
                     _dylibLazy.isLoaded
                 }
+
+                public static func withOverride<R>(_ implementation: any Animal, operation: () throws -> R) rethrows -> R {
+                    try _dylibLazy.withOverride(implementation, operation: operation)
+                }
+
+                public static func withOverride<R>(
+                    _ implementation: any Animal,
+                    isolation: isolated (any Actor)? = #isolation,
+                    operation: () async throws -> R
+                ) async rethrows -> R {
+                    try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)
+                }
+
+                public static func overrideForPreviews(_ implementation: (any Animal)?) {
+                    _dylibLazy.overrideForPreviews(implementation)
+                }
             }
 
             extension DogPlugin: DyLibPluginConnection {
@@ -576,6 +592,22 @@ private func assertExpansion(
                 public static var isLoaded: Bool {
                     _dylibLazy.isLoaded
                 }
+
+                public static func withOverride<R>(_ implementation: any Namespace.Animal, operation: () throws -> R) rethrows -> R {
+                    try _dylibLazy.withOverride(implementation, operation: operation)
+                }
+
+                public static func withOverride<R>(
+                    _ implementation: any Namespace.Animal,
+                    isolation: isolated (any Actor)? = #isolation,
+                    operation: () async throws -> R
+                ) async rethrows -> R {
+                    try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)
+                }
+
+                public static func overrideForPreviews(_ implementation: (any Namespace.Animal)?) {
+                    _dylibLazy.overrideForPreviews(implementation)
+                }
             }
 
             extension DogPlugin: DyLibPluginConnection {
@@ -614,6 +646,22 @@ private func assertExpansion(
 
                 public static var isLoaded: Bool {
                     _dylibLazy.isLoaded
+                }
+
+                public static func withOverride<R>(_ implementation: any Animal, operation: () throws -> R) rethrows -> R {
+                    try _dylibLazy.withOverride(implementation, operation: operation)
+                }
+
+                public static func withOverride<R>(
+                    _ implementation: any Animal,
+                    isolation: isolated (any Actor)? = #isolation,
+                    operation: () async throws -> R
+                ) async rethrows -> R {
+                    try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)
+                }
+
+                public static func overrideForPreviews(_ implementation: (any Animal)?) {
+                    _dylibLazy.overrideForPreviews(implementation)
                 }
             }
 

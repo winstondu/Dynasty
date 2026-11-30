@@ -98,7 +98,7 @@ That is the whole surface for the common case. There is no registry to populate,
 | --- | --- | --- |
 | `@DyLibInterface(version: Int = 1, proxy: Bool = true)` | a top-level protocol `P` | `PPluginSpec`: the typed loader (`load(from:)`, `loadWithHandle(from:)`), the entry symbol name, and the interface fingerprint. `PLazyProxy: P`: a value that forwards every requirement through a lazy resolver. |
 | `@DyLibExport(P.self, version: Int = 1)` | a top-level, non-generic type conforming to `P` | `@_cdecl("__dylib_entry_P") func __dylib_export_<Type>()`, which returns a boundary header: the entry ABI and interface fingerprint the plugin was compiled with, and a factory `{ Type() as any P }`. |
-| `@DyLibConnect(P.self, framework:, dependencies: [], bundle: nil)` | a namespace `enum` | `library`, `instance: any P` (a `PLazyProxy`), `loadIfNeeded()`, `isLoaded`, and conformance to `DyLibPluginConnection`. |
+| `@DyLibConnect(P.self, framework:, dependencies: [], bundle: nil, logger: nil, fallback: nil)` | a namespace `enum` | `library`, `instance: any P` (a `PLazyProxy`), `loadIfNeeded()`, `isLoaded`, `withOverride(_:operation:)`, `overrideForPreviews(_:)`, and conformance to `DyLibPluginConnection`. |
 
 The entry symbol is **derived, never typed**: `__dylib_entry_<Protocol>` for version 1 and `__dylib_entry_<Protocol>_v<N>` otherwise. Both sides compute it from the same protocol name and version, so the host's `dlsym` and the plugin's `@_cdecl` cannot drift apart through a typo. You can inspect any expansion in Xcode with **Editor ▸ Expand Macro**.
 
@@ -225,7 +225,7 @@ let dog = try AnimalPluginSpec.load(from: DyLibLibrary(
 ))
 ```
 
-**Graceful failure.** `try DogPlugin.loadIfNeeded()` returns the instance or throws, and `DogPlugin.isLoaded` reports whether it is cached.
+**Graceful failure.** `try DogPlugin.loadIfNeeded()` returns the instance or throws, and `DogPlugin.isLoaded` reports whether it is cached. To keep `instance` working when the plugin cannot be loaded, give the connection a [fallback](#fallbacks-and-overrides).
 
 **What a proxy carries over.** Attributes on a requirement (`@MainActor`, `@available`, `@discardableResult`) are copied to the forwarding member, and `@available` on the protocol is copied to the generated spec and proxy. A `Sendable` interface gets a `Sendable` proxy, and a global-actor interface (`@MainActor public protocol`) gets a proxy that a connection can still create from any context. A `nonisolated` requirement of such an interface stays `nonisolated` on the proxy.
 
@@ -265,7 +265,7 @@ enum DogPlugin {}
 ```
 
 - One event per **real load**. Cache hits are silent, and because failures are not cached, each retry produces its own event.
-- `didLoad` fires on success and on failure, so a load that is about to trap a non-throwing proxy requirement is logged first. `willLoad` is optional and defaults to a no-op.
+- `didLoad` fires on success and on failure, so a load that is about to trap a non-throwing proxy requirement, or to be answered by the connection's fallback, is logged first. `willLoad` is optional and defaults to a no-op.
 - `duration` is in seconds on the monotonic uptime clock, from the first call to a usable instance, covering `dlopen` of the image and its dependencies, the symbol lookup, header validation, and the factory call.
 - Leave `logger:` out and nothing is logged; the connection expands exactly as before and reads no clock. There is no global logger, so two connections can log differently.
 - No lock is held during a callback. In `didLoad` the outcome is already published, so a logger may use the connection. In `willLoad` the connection is still loading, so using it throws `reentrantLoad`.
@@ -276,6 +276,62 @@ enum DogPlugin {}
       log.fault("Main thread stuck \(event.waited)s waiting for \(event.interface) at \(event.path)")
   }
   ```
+
+### Fallbacks and overrides
+
+Two things can answer in a plugin's place: a fallback when the plugin cannot be loaded, and an override when a test or a preview should not load it at all. A connection that uses neither behaves as it always has.
+
+**A fallback for a plugin that fails to load.** Without one, a non-throwing requirement has no way to report a failed load, so it traps. Name a type that implements the interface and has an `init()`, and `instance` uses it instead:
+
+```swift
+struct NoAnimal: Animal {
+    func speak() -> String { "" }
+}
+
+@DyLibConnect(Animal.self, framework: "AnimalImplementation", logger: PluginLog.self, fallback: NoAnimal.self)
+enum DogPlugin {}
+
+DogPlugin.instance.speak()      // "" if the plugin is missing, no trap
+try DogPlugin.loadIfNeeded()    // still throws the DyLibError
+```
+
+- The fallback replaces the plugin for everything `instance` forwards, throwing requirements included. To see the error, call `loadIfNeeded()` or give the connection a logger: the failed load reaches `didLoad` exactly as it does without a fallback.
+- After a failed load, `instance` stays on the fallback and does not open the image again on every call. `loadIfNeeded()` always retries, and once it succeeds `instance` uses the plugin.
+- The fallback is created the first time it is needed, never if the plugin loads, and the same value is used from then on. Its `init()` must be callable from any context (`nonisolated` on a global-actor type) and must not use its own connection.
+- `isLoaded` is about the plugin, so it stays `false` while the fallback answers.
+- A plugin `init()` that uses its own connection through `instance` gets the fallback rather than a trap. Through `loadIfNeeded()` it still throws `reentrantLoad`.
+
+**An override for a test.** `withOverride` substitutes an implementation for the length of a closure. Nothing is loaded, so the test needs no dylib:
+
+```swift
+struct LoudDog: Animal {
+    func speak() -> String { "WOOF" }
+}
+
+@Test func theKennelRepeatsWhatTheDogSays() {
+    DogPlugin.withOverride(LoudDog()) {
+        #expect(Kennel().announcement == "The dog says WOOF")
+    }
+}
+```
+
+- Inside the closure, `instance` and `loadIfNeeded()` both give the override, whether or not the plugin is loaded, loadable or has a fallback. `isLoaded` still reports the plugin.
+- The override belongs to the current task. Tests that run concurrently and override the same connection each see their own, and a test without an override is not affected by one running beside it. Overrides nest, and the outer one is back when the inner closure returns.
+- There is an `async` form, which runs its closure on the caller's actor: `await DogPlugin.withOverride(LoudDog()) { await model.refresh() }`.
+- A `Task` created inside the closure sees the override. A `Thread` or a dispatch queue block started there does not, and neither does code that runs after the closure returns.
+
+**An override for a SwiftUI preview.** A preview's views are evaluated after the `#Preview` closure has returned, where a scoped override no longer applies. `overrideForPreviews` lasts for the rest of the process instead, and only does anything in a process Xcode runs for previews (one with `XCODE_RUNNING_FOR_PREVIEWS=1`). In a test run or a shipped app it has no effect, so it cannot leak between tests.
+
+```swift
+#Preview {
+    let _ = DogPlugin.overrideForPreviews(LoudDog())
+    KennelView()
+}
+```
+
+Pass `nil` to remove it. Inside a `withOverride` closure the scoped override wins.
+
+**Without a connection.** `DyLibLazyPlugin` has the same three pieces: `init(logger:library:fallback:)` takes a closure that creates the fallback, `resolve()` is what `instance` calls, and `withOverride` and `overrideForPreviews` are methods on it.
 
 ## Setting up an iOS app
 

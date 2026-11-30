@@ -833,6 +833,7 @@ public struct DyLibConnectMacro: MemberMacro, ExtensionMacro {
         let dependencies: [String]
         let bundleExpression: String?
         let loggerName: String?
+        let fallbackName: String?
     }
 
     public static func expansion(
@@ -857,6 +858,11 @@ public struct DyLibConnectMacro: MemberMacro, ExtensionMacro {
             .joined(separator: ", ")
         let bundleArgument = arguments.bundleExpression.map { ", bundle: \($0)" } ?? ""
         let loggerArgument = arguments.loggerName.map { "logger: \($0).self, " } ?? ""
+        let fallbackArgument = arguments.fallbackName.map { ", fallback: { \($0)() }" } ?? ""
+        let interface = "any \(arguments.interfaceName)"
+        // Only a connection with a fallback has anything to resolve to besides
+        // the plugin; the others keep the expansion they always had.
+        let resolve = arguments.fallbackName == nil ? "loadIfNeeded" : "resolve"
 
         return [
             DeclSyntax(stringLiteral: """
@@ -865,11 +871,11 @@ public struct DyLibConnectMacro: MemberMacro, ExtensionMacro {
             }
             """),
             DeclSyntax(stringLiteral: """
-            private static let _dylibLazy = DyLibLazyPlugin<\(specName)>(\(loggerArgument)library: { library })
+            private static let _dylibLazy = DyLibLazyPlugin<\(specName)>(\(loggerArgument)library: { library }\(fallbackArgument))
             """),
             DeclSyntax(stringLiteral: """
             public static var instance: any \(arguments.interfaceName) {
-                \(proxyName) { try _dylibLazy.loadIfNeeded() }
+                \(proxyName) { try _dylibLazy.\(resolve)() }
             }
             """),
             DeclSyntax(stringLiteral: """
@@ -880,6 +886,25 @@ public struct DyLibConnectMacro: MemberMacro, ExtensionMacro {
             DeclSyntax(stringLiteral: """
             public static var isLoaded: Bool {
                 _dylibLazy.isLoaded
+            }
+            """),
+            DeclSyntax(stringLiteral: """
+            public static func withOverride<R>(_ implementation: \(interface), operation: () throws -> R) rethrows -> R {
+                try _dylibLazy.withOverride(implementation, operation: operation)
+            }
+            """),
+            DeclSyntax(stringLiteral: """
+            public static func withOverride<R>(
+                _ implementation: \(interface),
+                isolation: isolated (any Actor)? = #isolation,
+                operation: () async throws -> R
+            ) async rethrows -> R {
+                try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)
+            }
+            """),
+            DeclSyntax(stringLiteral: """
+            public static func overrideForPreviews(_ implementation: (\(interface))?) {
+                _dylibLazy.overrideForPreviews(implementation)
             }
             """),
         ]
@@ -1013,12 +1038,32 @@ public struct DyLibConnectMacro: MemberMacro, ExtensionMacro {
             loggerName = name
         }
 
+        var fallbackName: String?
+        if let fallbackArgument = argumentList.first(where: { $0.label?.text == "fallback" }),
+           fallbackArgument.expression.as(NilLiteralExprSyntax.self) == nil {
+            guard let name = metatypeBaseName(from: fallbackArgument.expression) else {
+                if diagnose {
+                    context.diagnose(Diagnostic(
+                        node: Syntax(fallbackArgument.expression),
+                        message: MacroDiagnostic(
+                            "connect.invalidFallback",
+                            "fallback must be a metatype expression of a type that implements the interface "
+                                + "and has an init(), such as NoAnimal.self"
+                        )
+                    ))
+                }
+                return nil
+            }
+            fallbackName = name
+        }
+
         return Arguments(
             interfaceName: interfaceName,
             frameworkLiteral: frameworkLiteral,
             dependencies: dependencyNames,
             bundleExpression: bundleExpression,
-            loggerName: loggerName
+            loggerName: loggerName,
+            fallbackName: fallbackName
         )
     }
 

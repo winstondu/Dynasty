@@ -1,0 +1,138 @@
+// Regression tests for the fallback and the overrides of real `@DyLibConnect`
+// connections.
+//
+// Every connection here names a framework that does not exist, so each load
+// fails the way a missing plugin does and no dylib is ever opened. The target
+// is compiled in Swift 6 mode, so the generated members must also be callable
+// from tests that are isolated, nonisolated, sync and async.
+
+import Dynasty
+import Testing
+
+@DyLibInterface
+public protocol Translator {
+    func translate(_ word: String) -> String
+    func translateOrThrow(_ word: String) throws -> String
+}
+
+@DyLibConnect(Translator.self, framework: "NoSuchTranslatorPlugin", fallback: Untranslated.self)
+enum TranslatorWithFallback {}
+
+@DyLibConnect(Translator.self, framework: "NoSuchTranslatorPlugin")
+enum TranslatorWithoutFallback {}
+
+@DyLibConnect(IsolatedService.self, framework: "NoSuchIsolatedPlugin", fallback: SilentIsolated.self)
+enum IsolatedWithFallback {}
+
+@Suite struct ConnectionFallbackTests {
+    @Test func aNonThrowingRequirementIsAnsweredByTheFallbackWhenThePluginIsMissing() {
+        #expect(TranslatorWithFallback.instance.translate("hello") == "hello")
+    }
+
+    @Test func aThrowingRequirementIsAnsweredByTheFallbackToo() throws {
+        try #expect(TranslatorWithFallback.instance.translateOrThrow("hello") == "hello")
+    }
+
+    @Test func loadIfNeededOfAConnectionWithAFallbackStillThrows() {
+        #expect(throws: DyLibError.self) { try TranslatorWithFallback.loadIfNeeded() }
+        #expect(!TranslatorWithFallback.isLoaded)
+    }
+
+    @Test func aThrowingRequirementOfAConnectionWithoutAFallbackStillThrowsTheLoadFailure() {
+        #expect(throws: DyLibError.self) {
+            try TranslatorWithoutFallback.instance.translateOrThrow("hello")
+        }
+    }
+
+    @Test func anIsolatedInterfaceCanHaveAFallback() async {
+        #expect(await IsolatedWithFallback.instance.ping() == "silent")
+    }
+}
+
+@Suite struct ConnectionOverrideTests {
+    @Test func aTestSubstitutesAnImplementationForItsOwnScope() throws {
+        TranslatorWithoutFallback.withOverride(Shouting()) {
+            #expect(TranslatorWithoutFallback.instance.translate("hello") == "HELLO")
+        }
+
+        #expect(throws: DyLibError.self) {
+            try TranslatorWithoutFallback.instance.translateOrThrow("hello")
+        }
+    }
+
+    @Test func aProxyTakenBeforeTheScopeFollowsTheOverride() {
+        let translator = TranslatorWithFallback.instance
+
+        TranslatorWithFallback.withOverride(Shouting()) {
+            #expect(translator.translate("hello") == "HELLO")
+        }
+        #expect(translator.translate("hello") == "hello")
+    }
+
+    @Test func loadIfNeededReturnsTheOverrideWithoutLoading() throws {
+        let translated = try TranslatorWithoutFallback.withOverride(Shouting()) {
+            try TranslatorWithoutFallback.loadIfNeeded().translate("hello")
+        }
+
+        #expect(translated == "HELLO")
+        #expect(!TranslatorWithoutFallback.isLoaded)
+    }
+
+    @Test func anAsyncTestKeepsItsOverrideAcrossSuspensions() async {
+        await TranslatorWithoutFallback.withOverride(Shouting()) {
+            await Task.yield()
+            #expect(TranslatorWithoutFallback.instance.translate("hello") == "HELLO")
+        }
+    }
+
+    @Test @MainActor func aMainActorTestCanUseItsOwnStateInsideAnAsyncScope() async {
+        let screen = Screen()
+
+        await TranslatorWithoutFallback.withOverride(Shouting()) {
+            await Task.yield()
+            screen.title = TranslatorWithoutFallback.instance.translate("hello")
+        }
+
+        #expect(screen.title == "HELLO")
+    }
+
+    @Test func anIsolatedInterfaceCanBeOverridden() async {
+        await IsolatedWithFallback.withOverride(LoudIsolated()) {
+            #expect(await IsolatedWithFallback.instance.ping() == "loud")
+        }
+    }
+
+    @Test func aPreviewOverrideDoesNothingInATestRun() {
+        TranslatorWithFallback.overrideForPreviews(Shouting())
+        defer { TranslatorWithFallback.overrideForPreviews(nil) }
+
+        #expect(TranslatorWithFallback.instance.translate("hello") == "hello")
+    }
+}
+
+// MARK: - Fixtures
+
+/// The fallback: leaves every word as it is.
+struct Untranslated: Translator {
+    func translate(_ word: String) -> String { word }
+    func translateOrThrow(_ word: String) throws -> String { word }
+}
+
+private struct Shouting: Translator {
+    func translate(_ word: String) -> String { word.uppercased() }
+    func translateOrThrow(_ word: String) throws -> String { word.uppercased() }
+}
+
+struct SilentIsolated: IsolatedService {
+    nonisolated init() {}
+    func ping() -> String { "silent" }
+}
+
+private struct LoudIsolated: IsolatedService {
+    func ping() -> String { "loud" }
+}
+
+/// Not Sendable, so it can only be used from the actor that owns it.
+@MainActor private final class Screen {
+    var title = ""
+}
