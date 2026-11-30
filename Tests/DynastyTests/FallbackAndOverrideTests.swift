@@ -166,6 +166,8 @@ import Testing
             _ = attempts.increment()
             insideLoad.signal()
             letLoadFail.wait()
+            // Give the other caller time to block, without relying on a global queue timer.
+            Thread.sleep(forTimeInterval: 0.1)
             throw missing
         }
 
@@ -174,7 +176,7 @@ import Testing
             { greetings.append(try! greeter.resolve().greet()) },
             {
                 insideLoad.wait()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { letLoadFail.signal() }
+                letLoadFail.signal()
                 greetings.append(try! greeter.resolve().greet())
             },
         ])
@@ -194,6 +196,8 @@ import Testing
             loadOperation: {
                 insideLoad.signal()
                 letLoadFail.wait()
+                // Give the other caller time to block, without relying on a global queue timer.
+                Thread.sleep(forTimeInterval: 0.1)
                 throw missing
             }
         )
@@ -203,7 +207,7 @@ import Testing
             { _ = try? greeter.resolve() },
             {
                 insideLoad.wait()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { letLoadFail.signal() }
+                letLoadFail.signal()
                 _ = try? greeter.resolve()
                 loggedBeforeTheFallbackAnswered.append(
                     RecordsLoadsSlowly.paths.all.contains("waiter-hears-after-the-logger")
@@ -226,6 +230,8 @@ import Testing
             loadOperation: {
                 insideLoad.signal()
                 letLoadFail.wait()
+                // Give the other caller time to block, without relying on a global queue timer.
+                Thread.sleep(forTimeInterval: 0.1)
                 throw missing
             }
         )
@@ -236,7 +242,7 @@ import Testing
             { greetings.append((try? greeter.resolve().greet()) ?? "failed") },
             {
                 insideLoad.wait()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { letLoadFail.signal() }
+                letLoadFail.signal()
                 greetings.append((try? greeter.resolve().greet()) ?? "failed")
                 WaitsForTheOtherThread.answered.signal()
             },
@@ -451,6 +457,8 @@ import Testing
             if attempts.increment() == 1 {
                 insideFirstLoad.signal()
                 letFirstLoadFinish.wait()
+                // Give the other caller time to block, without relying on a global queue timer.
+                Thread.sleep(forTimeInterval: 0.1)
             }
             return Relay(of: other)
         }
@@ -465,7 +473,7 @@ import Testing
             },
             {
                 insideFirstLoad.wait()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { letFirstLoadFinish.signal() }
+                letFirstLoadFinish.signal()
                 outside.append((try? relay.resolve().greet()) ?? "failed")
             },
         ])
