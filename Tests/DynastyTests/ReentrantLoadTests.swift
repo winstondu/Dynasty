@@ -177,6 +177,24 @@ import Testing
 
         #expect(UsesConnectionInWillLoad.errors.all == [.reentrantLoad(chain: ["Alpha", "Alpha"])])
     }
+
+    @Test func aLoggerUsingTheConnectionAfterAFailedLoadGetsTheFailureInsteadOfAnotherLoad() {
+        UsesConnectionInDidLoadOfAFailure.reset()
+        let attempts = Counter()
+        let alpha = DyLibLazyPlugin<AlphaSpec>(logger: UsesConnectionInDidLoadOfAFailure.self, path: "alpha") {
+            _ = attempts.increment()
+            throw DyLibError.notLoaded(path: "alpha")
+        }
+        UsesConnectionInDidLoadOfAFailure.connection.value = alpha
+
+        #expect(throws: DyLibError.notLoaded(path: "alpha")) { try alpha.loadIfNeeded() }
+
+        #expect(attempts.current == 1, "the logger's call started another load")
+        #expect(UsesConnectionInDidLoadOfAFailure.errors.all == [.notLoaded(path: "alpha")])
+        // Outside the logger, the next call still retries.
+        _ = try? alpha.loadIfNeeded()
+        #expect(attempts.current == 2)
+    }
 }
 
 // MARK: - A deadlock the loader cannot see
@@ -227,6 +245,71 @@ import Testing
 
         #expect(finished)
         #expect(ReportsStall.stalls.all.isEmpty)
+    }
+
+    /// The main thread waits through several failed loads, each retried by
+    /// one of four background threads before it can take the retry itself.
+    @Test @MainActor func theMainThreadIsToldOfAStallOncePerCallHoweverManyLoadsItWaitsThrough() throws {
+        ReportsStall.reset()
+        let firstAttemptStarted = DispatchSemaphore(value: 0)
+        let attempts = Counter()
+        let alpha = DyLibLazyPlugin<AlphaSpec>(logger: ReportsStall.self, path: "alpha") {
+            if Thread.isMainThread { return Alpha() }
+            let attempt = attempts.increment()
+            if attempt == 1 { firstAttemptStarted.signal() }
+            usleep(100_000)
+            if attempt < 6 { throw DyLibError.notLoaded(path: "attempt \(attempt)") }
+            return Alpha()
+        }
+        alpha.stallThreshold = 0.05
+        let retriers = DispatchGroup()
+        for _ in 0..<4 {
+            retriers.enter()
+            Thread.detachNewThread {
+                while (try? alpha.loadIfNeeded()) == nil {}
+                retriers.leave()
+            }
+        }
+        firstAttemptStarted.wait()
+
+        _ = try alpha.loadIfNeeded()
+
+        #expect(retriers.wait(timeout: .now() + 10) == .success)
+        #expect(ReportsStall.stalls.all.count == 1)
+    }
+
+    /// The main thread loads Beta, whose init waits for Alpha, which a second
+    /// thread is loading. The main thread's `didStall` waits on a third
+    /// connection; meanwhile Alpha's init uses Beta, closing the cycle
+    /// Beta -> Alpha -> Beta. One side must get `reentrantLoad`.
+    @Test @MainActor func aStallLoggerThatWaitsOnAnotherConnectionDoesNotHideACycle() {
+        WaitsOnAnotherConnectionInDidStall.reset()
+        let alphaInsideInit = DispatchSemaphore(value: 0)
+        let beta = Late<DyLibLazyPlugin<BetaSpec>>()
+        let errors = Collected<DyLibError>()
+        let alpha = DyLibLazyPlugin<AlphaSpec>(logger: WaitsOnAnotherConnectionInDidStall.self, path: "alpha") {
+            alphaInsideInit.signal()
+            WaitsOnAnotherConnectionInDidStall.loggerIsWaiting.wait()
+            errors.record { _ = try beta.value.loadIfNeeded() }
+            return Alpha()
+        }
+        alpha.stallThreshold = 0.05
+        beta.value = connection(BetaSpec.self) { _ in
+            Thread.detachNewThread { _ = try? alpha.loadIfNeeded() }
+            alphaInsideInit.wait()
+            errors.record { _ = try alpha.loadIfNeeded() }
+            return Beta()
+        }
+        let watchdog = Watchdog(after: 10, "Beta -> Alpha -> Beta through the main thread deadlocked")
+
+        _ = try? beta.value.loadIfNeeded()
+
+        watchdog.cancel()
+        #expect(errors.all.count == 1)
+        #expect(errors.all.allSatisfy {
+            if case .reentrantLoad = $0 { return true }
+            return false
+        })
     }
 }
 
@@ -299,6 +382,71 @@ private enum UsesConnectionInWillLoad: DyLibLoadLogger {
     }
 
     static func didLoad(_ event: DyLibLoadResult) {}
+}
+
+private enum UsesConnectionInDidLoadOfAFailure: DyLibLoadLogger {
+    static let connection = Late<DyLibLazyPlugin<AlphaSpec>>()
+    static let errors = Collected<DyLibError>()
+    /// Caps nesting so a regression fails the test instead of overflowing the stack.
+    nonisolated(unsafe) static var depth = 0
+
+    static func reset() {
+        errors.removeAll()
+        depth = 0
+    }
+
+    static func didLoad(_ event: DyLibLoadResult) {
+        guard event.error != nil, depth < 2 else { return }
+        depth += 1
+        defer { depth -= 1 }
+        errors.record { _ = try connection.value.loadIfNeeded() }
+    }
+}
+
+/// From `didStall`, waits for a connection that a third thread is loading,
+/// and lets Alpha's init continue once it is waiting.
+private enum WaitsOnAnotherConnectionInDidStall: DyLibLoadLogger {
+    nonisolated(unsafe) static var other: DyLibLazyPlugin<BetaSpec>!
+    nonisolated(unsafe) static var loggerIsWaiting = DispatchSemaphore(value: 0)
+
+    static func reset() {
+        let waiting = DispatchSemaphore(value: 0)
+        loggerIsWaiting = waiting
+        other = DyLibLazyPlugin<BetaSpec>(loadOperation: {
+            // By now the main thread is waiting for this load.
+            usleep(50_000)
+            waiting.signal()
+            usleep(200_000)
+            return Beta()
+        })
+    }
+
+    static func didLoad(_ event: DyLibLoadResult) {}
+
+    static func didStall(_ event: DyLibLoadStall) {
+        let otherInsideInit = DispatchSemaphore(value: 0)
+        let other = other!
+        Thread.detachNewThread {
+            otherInsideInit.signal()
+            _ = try? other.loadIfNeeded()
+        }
+        otherInsideInit.wait()
+        usleep(10_000)
+        _ = try? other.loadIfNeeded()
+    }
+}
+
+/// For a test that blocks the main thread, where `finishes(within:)` cannot
+/// help: ends the test process with `message` unless cancelled in time.
+private final class Watchdog {
+    private let item: DispatchWorkItem
+
+    init(after seconds: TimeInterval, _ message: String) {
+        item = DispatchWorkItem { fatalError(message) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: item)
+    }
+
+    func cancel() { item.cancel() }
 }
 
 private enum ReportsStall: DyLibLoadLogger {
