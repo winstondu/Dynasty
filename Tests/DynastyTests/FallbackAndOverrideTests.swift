@@ -514,6 +514,85 @@ import Testing
         #expect(attempts.current == 1)
     }
 
+    @Test func aPluginWhoseInitUsesTheOverrideFromATaskIsNotKeptAfterTheScope() throws {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let relay = connection(fallback: nil) { Relay(of: try resolvedInATask(greeter)) }
+        let inside = Collected<String>()
+
+        let finished = finishes(within: 10, threads: [
+            {
+                greeter.withOverride(Fake("fake")) {
+                    inside.append((try? relay.resolve().greet()) ?? "failed")
+                }
+            },
+        ])
+
+        #expect(finished)
+        #expect(inside.all == ["relayed fake"])
+        #expect(!relay.isLoaded)
+        try #expect(relay.resolve().greet() == "relayed plugin")
+    }
+
+    @Test func aTaskStartedByAPluginThatStaysLoadedDoesNotSeeTheOverride() {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let loadIsOver = Gate()
+        let asked = DispatchSemaphore(value: 0)
+        let heard = Collected<String>()
+        // The plugin starts work that uses the greeter after its init returns.
+        let starter = connection(fallback: nil) {
+            Task {
+                await loadIsOver.wait()
+                heard.append((try? greeter.resolve().greet()) ?? "failed")
+                asked.signal()
+            }
+            return Plugin()
+        }
+
+        let finished = finishes(within: 10, threads: [
+            {
+                greeter.withOverride(Fake("fake")) {
+                    _ = try? starter.resolve()
+                    // Still inside the scope, but the load is over.
+                    loadIsOver.open()
+                    asked.wait()
+                }
+            },
+        ])
+
+        #expect(finished)
+        #expect(starter.isLoaded)
+        #expect(heard.all == ["plugin"])
+    }
+
+    @Test func aPluginLoadedByATaskThatOutlivesTheScopeIsNotKept() async throws {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let relay = connection(fallback: nil) { Relay(of: try greeter.resolve()) }
+        let scopeIsOver = Gate()
+
+        let late = greeter.withOverride(Fake("fake")) {
+            Task { () -> String in
+                await scopeIsOver.wait()
+                return (try? relay.resolve().greet()) ?? "failed"
+            }
+        }
+        scopeIsOver.open()
+
+        // The task keeps the override, as it keeps any task-local value.
+        #expect(await late.value == "relayed fake")
+        #expect(!relay.isLoaded)
+        try #expect(relay.resolve().greet() == "relayed plugin")
+    }
+
+    @Test func aConnectionLoadedBeforeTheScopeKeepsItsPlugin() throws {
+        let greeter = connection(fallback: nil) { Plugin() }
+        let relay = connection(fallback: nil) { Relay(of: try greeter.resolve()) }
+        _ = try relay.resolve()
+
+        try greeter.withOverride(Fake("fake")) {
+            try #expect(relay.resolve().greet() == "relayed plugin")
+        }
+    }
+
     @Test func aFailureCausedByAnOverrideIsForgottenAfterTheScope() throws {
         let greeter = connection(fallback: nil) { Plugin() }
         let attempts = Counter()
@@ -740,6 +819,19 @@ private final class Relay: Greeter {
     func greet() -> String { greeting }
 }
 
+/// What `connection` resolves to in a task the caller creates and waits for,
+/// as a plugin's `init()` might.
+private func resolvedInATask(_ connection: DyLibLazyPlugin<GreeterSpec>) throws -> any Greeter {
+    let answer = Late<Result<any Greeter, any Error>>()
+    let answered = DispatchSemaphore(value: 0)
+    Task {
+        answer.value = Result { try connection.resolve() }
+        answered.signal()
+    }
+    answered.wait()
+    return try answer.value.get()
+}
+
 /// Runs each closure on its own thread and reports whether all returned in time.
 private func finishes(within seconds: TimeInterval, threads: [@Sendable () -> Void]) -> Bool {
     let group = DispatchGroup()
@@ -793,6 +885,32 @@ private final class Barrier: @unchecked Sendable {
             arrived += 1
             condition.broadcast()
             while arrived < parties { condition.wait() }
+        }
+    }
+}
+
+/// Suspends waiting tasks until any thread opens it.
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        let woken = lock.withLock {
+            isOpen = true
+            defer { waiting = [] }
+            return waiting
+        }
+        woken.forEach { $0.resume() }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let alreadyOpen = lock.withLock {
+                if !isOpen { waiting.append(continuation) }
+                return isOpen
+            }
+            if alreadyOpen { continuation.resume() }
         }
     }
 }

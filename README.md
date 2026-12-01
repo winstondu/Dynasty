@@ -364,8 +364,10 @@ struct LoudDog: Animal {
 - Inside the closure, `instance` and `loadIfNeeded()` both give the override, whether or not the plugin is loaded, loadable or has a fallback, and `preload()` loads nothing. `isLoaded` still reports the plugin.
 - The override belongs to the current task. Tests that run concurrently and override the same connection each see their own, and a test without an override is not affected by one running beside it. Overrides nest, and the outer one is back when the inner closure returns.
 - There is an `async` form, which runs its closure on the caller's actor: `await DogPlugin.withOverride(LoudDog()) { await model.refresh() }`.
-- A `Task` created inside the closure sees the override. A `Thread` or a dispatch queue block started there does not, and neither does code that runs after the closure returns.
-- Another connection that is first loaded inside the closure, and whose plugin uses the overridden one in its `init()`, is built from the override. That plugin is kept for the rest of the closure and then dropped: outside the closure the other connection is not loaded (`isLoaded` is `false`), and its next use loads it again. The same goes for a load that fails, and for a fallback, that used the override. A plugin that did not use the override stays loaded as usual.
+- The override is a task-local value, and reaches what task-local values reach. A `Task` created inside the closure sees it, and keeps seeing it after the closure returns if it is still running then. A `Thread` or a block passed to `DispatchQueue.async` does not. A block passed to `DispatchQueue.sync` sees it when the block runs on the calling thread, which is usual but not guaranteed.
+- Another connection that is first loaded inside the closure, and whose plugin uses the overridden one in its `init()`, directly or from a `Task` it creates, is built from the override. That plugin is kept for the rest of the closure and then dropped: outside the closure the other connection is not loaded (`isLoaded` is `false`), and its next use loads it again. The same goes for a load that fails, and for a fallback, that used the override, and for a load made by a `Task` that outlived the closure.
+- A plugin that did not use the override while it was created stays loaded as usual. Work its `init()` started in a `Task` gets the real connection from then on, not the override, so the plugin that everyone shares cannot keep using it.
+- Only a first load is affected. A connection that is already loaded keeps its plugin inside the closure, and so does one that a caller outside the closure is loading when the closure asks for it: the closure waits for that load and gets the real plugin. Tests that rely on a dependent plugin being built from an override should not share that connection with tests that load it for real.
 
 **An override for a SwiftUI preview.** A preview's views are evaluated after the `#Preview` closure has returned, where a scoped override no longer applies. `overrideForPreviews` lasts for the rest of the process instead, and only does anything in a process Xcode runs for previews (one with `XCODE_RUNNING_FOR_PREVIEWS=1`). In a test run or a shipped app it has no effect, so it cannot leak between tests.
 
@@ -376,7 +378,7 @@ struct LoudDog: Animal {
 }
 ```
 
-Pass `nil` to remove it. Inside a `withOverride` closure the scoped override wins.
+Pass `nil` to remove it. Inside a `withOverride` closure the scoped override wins. A preview override is not scoped: a plugin built from it stays loaded after it is removed.
 
 **Without a connection.** `DyLibLazyPlugin` has the same three pieces: `init(logger:library:fallback:)` takes a closure that creates the fallback, `resolve()` is what `instance` calls, and `withOverride` and `overrideForPreviews` are methods on it.
 

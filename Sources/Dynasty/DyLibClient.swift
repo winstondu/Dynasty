@@ -99,7 +99,7 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// tries again, and a failure is always thrown, fallback or not. An
     /// override is returned as it is, without loading anything.
     public func loadIfNeeded() throws -> S.Interface {
-        let overrides = DyLibOverrides.current
+        let overrides = DyLibOverrides.visible
         if let override = activeOverride(in: overrides) {
             return override
         }
@@ -115,7 +115,7 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// `loadIfNeeded()` succeeds. A use that would have thrown
     /// `DyLibError.reentrantLoad` gets the fallback as well.
     public func resolve() throws -> S.Interface {
-        let overrides = DyLibOverrides.current
+        let overrides = DyLibOverrides.visible
         if let override = activeOverride(in: overrides) {
             return override
         }
@@ -147,11 +147,11 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// A load cannot be abandoned halfway, so cancelling the calling task
     /// does not stop it; `preload()` returns when the load is over.
     public func preload() async throws {
-        if activeOverride(in: DyLibOverrides.current) != nil || isLoaded {
+        if activeOverride(in: DyLibOverrides.visible) != nil || isLoaded {
             return
         }
         try await DyLibPreload.run {
-            _ = try self.loadPlugin(.retryUnlessWaited, in: DyLibOverrides.current.scope)
+            _ = try self.loadPlugin(.retryUnlessWaited, in: DyLibOverrides.visible.scope)
         }
     }
 
@@ -163,9 +163,10 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         if let scope, let outcome = scope.outcome(for: self) {
             switch outcome {
             case .success(let instance):
-                // Whoever is loading on this thread is built from it too.
-                DyLibOverrides.noteRead()
-                return instance as! S.Interface
+                // Whatever the caller is loading is built from it too.
+                if DyLibOverrides.noteRead() {
+                    return instance as! S.Interface
+                }
             case .failure(let error):
                 scopedFailure = error
             }
@@ -189,10 +190,10 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
                 return instance
 
             case .idle:
-                if waitedForLoad, case .success(let instance)? = scope?.outcome(for: self) {
+                if waitedForLoad, case .success(let instance)? = scope?.outcome(for: self),
+                   DyLibOverrides.noteRead() {
                     // The load this thread waited for was kept for the scope.
                     condition.unlock()
-                    DyLibOverrides.noteRead()
                     return instance as! S.Interface
                 }
                 // This thread is in `didLoad` reporting this connection's
@@ -202,9 +203,8 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
                     condition.unlock()
                     throw failure
                 }
-                if policy == .reuse, let scopedFailure {
+                if policy == .reuse, let scopedFailure, DyLibOverrides.noteRead() {
                     condition.unlock()
-                    DyLibOverrides.noteRead()
                     throw scopedFailure
                 }
                 let takesFailure = policy == .reuse
@@ -256,9 +256,10 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// and wakes every waiter. After a failure the state is idle again, so the
     /// next caller retries.
     ///
-    /// A load during which this thread read a scoped override is not
-    /// published: its outcome goes to the override's scope, and the
-    /// connection is left as it was for everyone outside that scope.
+    /// A load whose plugin code read a scoped override, itself or in a task
+    /// it created, is not published: its outcome goes to the override's
+    /// scope, and the connection is left as it was for everyone outside that
+    /// scope.
     private func load(
         connection: DyLibLoadTracker.Connection,
         thread: DyLibLoadTracker.ThreadID,
@@ -269,9 +270,8 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         // The clock is read only when someone is listening.
         let start = logger == nil ? 0 : DispatchTime.now().uptimeNanoseconds
 
-        let readsBefore = DyLibOverrides.readsOnThisThread
-        let result = Result { try loadOperation(library) }
-        let scope = DyLibOverrides.readsOnThisThread == readsBefore ? nil : scope
+        let (result, readOverride) = DyLibOverrides.trackingReads { try loadOperation(library) }
+        let scope = readOverride ? scope : nil
         let failure: DyLibError?
         if case .failure(let error as DyLibError) = result {
             failure = error
@@ -404,8 +404,7 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// fallback whose `init()` read a scoped override is kept for that
     /// override's scope instead.
     private func fallbackInstance(_ make: () -> S.Interface, in scope: DyLibOverrides.Scope?) -> S.Interface {
-        if let scoped = scope?.fallback(for: self) {
-            DyLibOverrides.noteRead()
+        if let scoped = scope?.fallback(for: self), DyLibOverrides.noteRead() {
             return scoped as! S.Interface
         }
         let thread = DyLibLoadTracker.currentThread
@@ -421,9 +420,9 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         }
         condition.unlock()
 
-        let readsBefore = DyLibOverrides.readsOnThisThread
-        let made = make()
-        let scope = DyLibOverrides.readsOnThisThread == readsBefore ? nil : scope
+        let (result, readOverride) = DyLibOverrides.trackingReads(make)
+        let made = try! result.get()
+        let scope = readOverride ? scope : nil
 
         return condition.withLock {
             fallbackMakers.remove(thread)
@@ -444,15 +443,22 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     ///
     /// Inside `operation`, and in tasks created there, `resolve()` and
     /// `loadIfNeeded()` return `implementation` and nothing is loaded. The
-    /// override is bound to the current task, so tests running concurrently
-    /// each see only their own, and it ends when `operation` returns. A thread
-    /// or dispatch queue block started inside does not see it.
+    /// override is a task-local value, so tests running concurrently each see
+    /// only their own. It ends for the caller when `operation` returns; a
+    /// task created inside keeps it for as long as that task runs, as it
+    /// keeps any task-local value. A thread or an asynchronously dispatched
+    /// block started inside does not see it.
     ///
     /// Another connection that is first loaded inside `operation`, and whose
-    /// plugin uses this one while it is created, gets `implementation` too.
-    /// That plugin is kept for the rest of `operation` and then dropped: the
-    /// other connection is not loaded as far as anyone outside is concerned,
-    /// and its next use loads it again.
+    /// plugin uses this one while it is created, gets `implementation` too,
+    /// also when the plugin's `init()` uses it from a task it creates. That
+    /// plugin is kept for the rest of `operation` and then dropped: the other
+    /// connection is not loaded as far as anyone outside is concerned, and its
+    /// next use loads it again. A plugin that did not use this one while it
+    /// was created stays loaded, and a task its `init()` started does not see
+    /// `implementation` once the load is over. A connection that is already
+    /// loaded, or that a caller outside the scope is loading, keeps the plugin
+    /// it has.
     public func withOverride<R>(
         _ implementation: S.Interface,
         operation: () throws -> R
@@ -484,15 +490,14 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     }
 
     private func overrides(adding implementation: S.Interface) -> DyLibOverrides {
-        var overrides = DyLibOverrides.current
+        var overrides = DyLibOverrides.visible
         overrides.entries[ObjectIdentifier(self)] = (self, implementation)
         overrides.scope = DyLibOverrides.Scope()
         return overrides
     }
 
     private func activeOverride(in overrides: DyLibOverrides) -> S.Interface? {
-        if let entry = overrides.entries[ObjectIdentifier(self)] {
-            DyLibOverrides.noteRead()
+        if let entry = overrides.entries[ObjectIdentifier(self)], DyLibOverrides.noteRead() {
             return (entry.implementation as! S.Interface)
         }
         guard honorsPreviewOverride else { return nil }
@@ -558,28 +563,94 @@ struct DyLibOverrides: @unchecked Sendable {
 
     // MARK: Reads
 
-    /// Counts the scoped overrides the current thread has been given. A load
-    /// reads it before and after running plugin code: a difference means the
-    /// plugin was built from an override.
-    private final class Reads {
-        var count = 0
-    }
+    /// The load, if any, whose plugin code the current task is running: the
+    /// caller's own, or the one that created this task.
+    var load: Load?
 
-    private static let readsKey = "dynasty.override-reads"
+    /// Whether a load read a scoped override while its plugin code ran.
+    ///
+    /// It travels with the task-local overrides rather than with a thread,
+    /// so that a task created by the plugin's `init()` counts toward the load
+    /// as well. Once a load is over and its plugin published, it is sealed: a
+    /// task it left running gets no scoped override from then on, so a
+    /// published plugin cannot go on using one.
+    final class Load: @unchecked Sendable {
+        /// Guards `read` and `sealed` of every load.
+        private static let lock = NSLock()
+        /// The load whose plugin code started this one.
+        private let enclosing: Load?
+        private var read = false
+        private var sealed = false
 
-    static var readsOnThisThread: Int {
-        (Thread.current.threadDictionary[readsKey] as? Reads)?.count ?? 0
-    }
-
-    static func noteRead() {
-        let dictionary = Thread.current.threadDictionary
-        if let reads = dictionary[readsKey] as? Reads {
-            reads.count &+= 1
-        } else {
-            let reads = Reads()
-            reads.count = 1
-            dictionary[readsKey] = reads
+        init(enclosing: Load?) {
+            self.enclosing = enclosing
         }
+
+        /// Records a read for this load and the loads enclosing it. False,
+        /// with nothing recorded, when one of them is sealed.
+        func noteRead() -> Bool {
+            Self.lock.withLock {
+                if isSealed { return false }
+                var load: Load? = self
+                while let current = load {
+                    current.read = true
+                    load = current.enclosing
+                }
+                return true
+            }
+        }
+
+        /// Whether this load, or one enclosing it, is sealed.
+        var isOver: Bool {
+            Self.lock.withLock { isSealed }
+        }
+
+        /// Ends the load. True if it read an override; otherwise it is sealed.
+        func finish() -> Bool {
+            Self.lock.withLock {
+                if !read { sealed = true }
+                return read
+            }
+        }
+
+        /// Read with `lock` held.
+        private var isSealed: Bool {
+            var load: Load? = self
+            while let current = load {
+                if current.sealed { return true }
+                load = current.enclosing
+            }
+            return false
+        }
+    }
+
+    /// The overrides in effect for the caller: none in a task started by a
+    /// plugin that was published without using them.
+    static var visible: DyLibOverrides {
+        let overrides = current
+        if let load = overrides.load, load.isOver {
+            return DyLibOverrides()
+        }
+        return overrides
+    }
+
+    /// Records that the caller is being given a scoped override, for the
+    /// load it is part of. False when it must not be given one after all,
+    /// because that load has been published in the meantime.
+    static func noteRead() -> Bool {
+        current.load?.noteRead() ?? true
+    }
+
+    /// Runs plugin code, or a fallback's `init()`, and reports whether it
+    /// read a scoped override, itself or in a task it created.
+    static func trackingReads<T>(
+        _ body: () throws -> T
+    ) -> (result: Result<T, any Error>, readOverride: Bool) {
+        var overrides = visible
+        let load = Load(enclosing: overrides.load)
+        overrides.load = load
+        let result = $current.withValue(overrides) { Result { try body() } }
+        return (result, load.finish())
     }
 }
 
@@ -593,7 +664,7 @@ enum DyLibPreload {
     /// would on a first use.
     static func run(_ load: @escaping () throws -> Void) async throws {
         let load = Load(run: load)
-        let overrides = DyLibOverrides.current
+        let overrides = DyLibOverrides.visible
         let queue = DispatchQueue.global(qos: qos(for: Task.currentPriority))
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             queue.async {
