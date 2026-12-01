@@ -129,12 +129,14 @@ import Testing
 
     @Test func aFailedLoadWakesItsWaiterWhichThenRetries() {
         let insideFirstAttempt = DispatchSemaphore(value: 0)
-        let letFirstAttemptFail = DispatchSemaphore(value: 0)
+        let waiterIsReady = DispatchSemaphore(value: 0)
         let attempts = Counter()
         let alpha = connection(AlphaSpec.self) { _ in
             if attempts.increment() == 1 {
                 insideFirstAttempt.signal()
-                letFirstAttemptFail.wait()
+                waiterIsReady.wait()
+                // Give the second caller time to block, without relying on a global queue timer.
+                Thread.sleep(forTimeInterval: 0.1)
                 throw DyLibError.notLoaded(path: "first attempt")
             }
             return Alpha()
@@ -145,7 +147,7 @@ import Testing
             { outcomes.append((try? alpha.loadIfNeeded()) != nil) },
             {
                 insideFirstAttempt.wait()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { letFirstAttemptFail.signal() }
+                waiterIsReady.signal()
                 outcomes.append((try? alpha.loadIfNeeded()) != nil)
             },
         ])
@@ -227,9 +229,11 @@ import Testing
     @Test func aBackgroundThreadWaitingIsNotReportedAsAStall() {
         ReportsStall.reset()
         let insideInit = DispatchSemaphore(value: 0)
+        let waiterIsReady = DispatchSemaphore(value: 0)
         let alpha = DyLibLazyPlugin<AlphaSpec>(logger: ReportsStall.self, path: "alpha") {
             insideInit.signal()
-            ReportsStall.unblockInit.wait()
+            waiterIsReady.wait()
+            Thread.sleep(forTimeInterval: 0.3)
             return Alpha()
         }
         alpha.stallThreshold = 0.05
@@ -238,7 +242,7 @@ import Testing
             { _ = try? alpha.loadIfNeeded() },
             {
                 insideInit.wait()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { ReportsStall.unblockInit.signal() }
+                waiterIsReady.signal()
                 _ = try? alpha.loadIfNeeded()
             },
         ])
