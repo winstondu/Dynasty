@@ -242,6 +242,20 @@ private let editsThatNeedNoRebuild: [Edit] = [
         #expect(try fingerprint(of: named) != fingerprint(of: aged))
     }
 
+    @Test func optingOutOfInheritedIsolationChangesTheFingerprint() throws {
+        let isolated = """
+        @DyLibInterface(proxy: false)
+        public protocol Service: MainActorService {
+            func ping()
+        }
+        """
+        let nonisolated = isolated.replacingOccurrences(
+            of: "public protocol", with: "public nonisolated protocol"
+        )
+
+        #expect(try fingerprint(of: isolated) != fingerprint(of: nonisolated))
+    }
+
     @Test func theFingerprintIsCompiledIntoEveryModuleThatReadsIt() throws {
         // Without the attribute a plugin would ask the interface module it
         // meets at load time, which always agrees with the host.

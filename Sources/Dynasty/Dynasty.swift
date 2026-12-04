@@ -329,6 +329,11 @@ public final class DyLibLoader: @unchecked Sendable {
             // transferred ownership; all fields are read, so free it now.
             rawHeader.deallocate()
             let entry = Unmanaged<DyLibPluginEntry>.fromOpaque(box).takeRetainedValue()
+            let expectedName = String(describing: S.self)
+            let foundName = String(describing: entry.specType)
+            guard ObjectIdentifier(entry.specType) == ObjectIdentifier(S.self) else {
+                throw DyLibError.specTypeMismatch(expected: expectedName, found: foundName)
+            }
             // Checked before any instance exists: a plugin built against
             // another body of the protocol has a witness table the host
             // would misread.
@@ -339,11 +344,6 @@ public final class DyLibLoader: @unchecked Sendable {
                     expected: S.interfaceFingerprint,
                     found: fingerprint
                 )
-            }
-            let expectedName = String(describing: S.self)
-            let foundName = String(describing: entry.specType)
-            guard ObjectIdentifier(entry.specType) == ObjectIdentifier(S.self) else {
-                throw DyLibError.specTypeMismatch(expected: expectedName, found: foundName)
             }
             guard let instance = entry.makeInstance() as? S.Interface else {
                 throw DyLibError.specTypeMismatch(expected: expectedName, found: foundName)
