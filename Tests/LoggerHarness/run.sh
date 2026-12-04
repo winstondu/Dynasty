@@ -66,6 +66,8 @@ echo "== compile-fail: non-conforming logger type"
 if swift build --package-path "$HERE/CompileFail" >"$DIST/cf.out" 2>&1; then
     bad "compile-fail: logger: NotALogger.self compiled"
 else
+    # Some toolchains color diagnostics even when writing to a file.
+    perl -pi -e 's/\e\[[0-9;]*m//g' "$DIST/cf.out"
     grep -E "error:" "$DIST/cf.out" | grep -v "^error: fatalError" | head -3 | sed 's/^/  | /'
     if grep -qE "Bad\.swift:[0-9]+:[0-9]+: error: cannot convert value of type 'NotALogger\.Type' to expected argument type '[^']*DyLibLoadLogger\.Type'" "$DIST/cf.out"; then
         pass "compile-fail: rejected with a type error"

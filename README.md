@@ -229,9 +229,23 @@ let dog = try AnimalPluginSpec.load(from: DyLibLibrary(
 
 **Graceful failure.** `try DogPlugin.loadIfNeeded()` returns the instance or throws, and `DogPlugin.isLoaded` reports whether it is cached.
 
-**What a proxy carries over.** Attributes on a requirement (`@MainActor`, `@available`, `@discardableResult`) are copied to the forwarding member, and `@available` on the protocol is copied to the generated spec and proxy. A `Sendable` interface gets a `Sendable` proxy, and a global-actor interface (`@MainActor public protocol`) gets a proxy that a connection can still create from any context.
+**What a proxy carries over.** Attributes on a requirement (`@MainActor`, `@available`, `@discardableResult`) are copied to the forwarding member, and `@available` on the protocol is copied to the generated spec and proxy. A `Sendable` interface gets a `Sendable` proxy, and a global-actor interface (`@MainActor public protocol`) gets a proxy that a connection can still create from any context. A `nonisolated` requirement of such an interface stays `nonisolated` on the proxy.
 
-**Proxy-less interfaces.** Lazy proxies cannot forward initializer or static requirements, `mutating` methods, settable properties, subscripts, associated types, or variadic parameters. They also cannot be generated for a protocol that inherits another protocol (other than `Sendable`), because a macro cannot see the inherited requirements, or for a class-constrained protocol, because the proxy is a struct. The macro names the offending requirement and skips the proxy. Use `@DyLibInterface(proxy: false)` for such interfaces and call `loadIfNeeded()` instead of `instance`.
+**What a proxy can forward.** Methods, get-only properties and get-only subscripts, with any mix of `async`, `throws`, typed throws and `rethrows`, and generics. Methods can also take parameter packs (`func count<each Item>(_ items: repeat each Item)`). Parameter packs in subscript indices require `proxy: false` because the Swift 6.4 beta compiler crashes when compiling a forwarding subscript expression. Subscript indices keep their labels. Parameters that cannot be passed on by name are handled too: `inout`, `@autoclosure` (still evaluated lazily, by the plugin), a parameter with no name (`_: Int`), and one whose only name is a reserved word (`for: Int`, `await: Int`).
+
+**Proxy-less interfaces.** A lazy proxy cannot be generated for an interface that has any of these, and the macro names the one it found:
+
+| Not forwarded | Why |
+| --- | --- |
+| Settable properties and subscripts, `mutating` methods and getters | The proxy forwards to a copy of a value-type plugin, so the write would be lost. |
+| Class-constrained interfaces (`AnyObject`, `@objc`) and actor-constrained ones | A proxy would be a second object. `===`, `weak` references and `ObjectIdentifier` would see the proxy, not the plugin, and every `instance` would be a different one. Setters alone would work for a class; identity is what rules it out. |
+| `Self` in a requirement's signature | It means the plugin's own type, which the proxy is not. |
+| Initializer, static and associated-type requirements, variadic parameters | The proxy has no plugin type to forward them to, and a variadic argument list cannot be passed on. |
+| Parameter packs in subscript indices | The Swift compiler cannot compile the forwarding expression. |
+| An inherited protocol other than `Sendable`, in the inheritance clause or as `where Self:` | A macro cannot see the inherited requirements. |
+| Requirements inside `#if`, or declared by another macro | A macro cannot see which requirements those produce. |
+
+Mark such an interface `@DyLibInterface(proxy: false)` to silence the diagnostic. It keeps its spec, so load it with `PPluginSpec.load(from:)`, or keep a `DyLibLazyPlugin<PPluginSpec>` and call `loadIfNeeded()`, which gives you the plugin itself with its identity and setters intact. `@DyLibConnect` needs the proxy for `instance`, so connecting to a proxy-less interface is a compile error that says why the proxy is missing and names these two calls. The name `PLazyProxy` stays reserved for that message, so do not declare a type with that name yourself.
 
 **Open flags.** `DyLibLibrary` defaults to `[.now, .local, .first]`. `RTLD_FIRST` confines symbol lookup to the requested image rather than its dependencies. The registry is keyed by canonical path, so the first open's flags win while the image stays resident.
 
@@ -387,12 +401,13 @@ DYLIB_DEV=1 swift test
 
 `DYLIB_DEV=1` adds test targets, test-only dependencies, and unsafe linker flags only for maintainers, keeping them out of consumers' dependency resolution.
 
-Two harnesses build separate packages into real dylibs and run a host against them:
+Three harnesses check what `swift test` cannot hold. The boundary and logger harnesses build separate packages into real dylibs and run a host against them; the proxy harness builds code that must not compile and checks the compiler's errors:
 
 ```sh
 Tests/BoundaryHarness/run.sh   # stale plugins (older members, older where clause) and a pre-ABI-2 plugin are refused, not called
                                # (pass `release` to build everything with -c release; the default is debug)
 Tests/LoggerHarness/run.sh     # load logging across a host and its plugins
+Tests/ProxyHarness/run.sh      # connecting to an interface without a proxy fails with an error that says why
 ```
 
 ### Differences from DyLibRuntimeLoader

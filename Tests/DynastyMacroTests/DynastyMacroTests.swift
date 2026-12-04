@@ -73,7 +73,7 @@ private func assertExpansion(
                     self._resolve = resolve
                 }
 
-                private func _resolved() -> any Animal {
+                nonisolated private func _resolved() -> any Animal {
                     do {
                         return try _resolve()
                     } catch {
@@ -82,7 +82,7 @@ private func assertExpansion(
                 }
 
                 public func speak() -> String {
-                    _resolved().speak()
+                    self._resolved().speak()
                 }
             }
             """
@@ -141,7 +141,7 @@ private func assertExpansion(
                     self._resolve = resolve
                 }
 
-                private func _resolved() -> any Service {
+                nonisolated private func _resolved() -> any Service {
                     do {
                         return try _resolve()
                     } catch {
@@ -150,28 +150,28 @@ private func assertExpansion(
                 }
 
                 public func render<T>(_ value: T, count: Int, labeled amount: Int) -> String where T: CustomStringConvertible {
-                    _resolved().render(value, count: count, labeled: amount)
+                    self._resolved().render(value, count: count, labeled: amount)
                 }
 
                 public func fetch(_ id: Int) throws -> String {
-                    try (try _resolve()).fetch(id)
+                    try (try self._resolve()).fetch(id)
                 }
 
                 public func refresh() async {
-                    await _resolved().refresh()
+                    await self._resolved().refresh()
                 }
 
                 public func load() async throws -> Int {
-                    try await (try _resolve()).load()
+                    try await (try self._resolve()).load()
                 }
 
                 public var name: String {
-                    _resolved().name
+                    self._resolved().name
                 }
 
                 public var remoteName: String {
                     get async throws {
-                        try await (try _resolve()).remoteName
+                        try await (try self._resolve()).remoteName
                     }
                 }
             }
@@ -213,6 +213,11 @@ private func assertExpansion(
                     try DyLibLoader.shared.loadWithHandle(StatefulPluginSpec.self, from: library)
                 }
             }
+
+            @available(*, unavailable, message: "Stateful has no lazy proxy because it is declared @DyLibInterface(proxy: false). @DyLibConnect needs one to provide 'instance'. Load the plugin with StatefulPluginSpec.load(from:), or keep a DyLibLazyPlugin<StatefulPluginSpec> and call loadIfNeeded().")
+            public func StatefulLazyProxy(_ resolve: () throws -> any Stateful) -> any Stateful {
+                fatalError()
+            }
             """
         )
     }
@@ -250,6 +255,11 @@ private func assertExpansion(
                 public static func loadWithHandle(from library: DyLibLibrary) throws -> (instance: any Stateful, handle: DyLibHandle) {
                     try DyLibLoader.shared.loadWithHandle(StatefulPluginSpec.self, from: library)
                 }
+            }
+
+            @available(*, unavailable, message: "Stateful has no lazy proxy because of requirement 'update': mutating function requirements are unsupported. @DyLibConnect needs one to provide 'instance'. Load the plugin with StatefulPluginSpec.load(from:), or keep a DyLibLazyPlugin<StatefulPluginSpec> and call loadIfNeeded().")
+            public func StatefulLazyProxy(_ resolve: () throws -> any Stateful) -> any Stateful {
+                fatalError()
             }
             """,
             diagnostics: [DiagnosticSpec(
@@ -440,7 +450,7 @@ private func assertExpansion(
                     self._resolve = resolve
                 }
 
-                private func _resolved() -> any Animal {
+                nonisolated private func _resolved() -> any Animal {
                     do {
                         return try _resolve()
                     } catch {

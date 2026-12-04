@@ -167,7 +167,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
         let declaration: String
     }
 
-    private struct UnsupportedRequirement {
+    private struct UnsupportedRequirement: Error {
         var kind = "requirement"
         let name: String
         let reason: String
@@ -176,7 +176,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
 
     /// How a forwarding body reaches the plugin and which effect keywords it needs.
     private struct Forwarding {
-        /// `(try _resolve())` rethrows a load failure; `_resolved()` traps on it.
+        /// `(try self._resolve())` rethrows a load failure; `self._resolved()` traps on it.
         let resolve: String
         let effectPrefix: String
 
@@ -188,44 +188,233 @@ public struct DyLibInterfaceMacro: PeerMacro {
             let propagatesLoadFailure = canThrow
                 && throwsClause?.throwsSpecifier.tokenKind == .keyword(.throws)
                 && (thrownType == nil || ["any Error", "any Swift.Error"].contains(thrownType))
-            resolve = propagatesLoadFailure ? "(try _resolve())" : "_resolved()"
+            resolve = propagatesLoadFailure ? "(try self._resolve())" : "self._resolved()"
             effectPrefix = (canThrow ? "try " : "") + (isAsync ? "await " : "")
         }
     }
 
-    /// What the protocol's inheritance clause means for its proxy.
+    /// What the protocol's inherited constraints mean for its proxy. They come
+    /// from the inheritance clause and from `where Self: ...`.
     private struct Inheritance {
         var isSendable = false
         var unsupported: [UnsupportedRequirement] = []
 
-        init(_ clause: InheritanceClauseSyntax?) {
-            for inherited in clause?.inheritedTypes ?? [] {
-                for name in inherited.type.trimmedDescription.split(separator: "&") {
+        init(_ protocolDeclaration: ProtocolDeclSyntax) {
+            var constraints = protocolDeclaration.inheritanceClause?.inheritedTypes.map(\.type) ?? []
+            for requirement in protocolDeclaration.genericWhereClause?.requirements ?? [] {
+                if case .conformanceRequirement(let conformance) = requirement.requirement,
+                   conformance.leftType.trimmedDescription == "Self" {
+                    constraints.append(conformance.rightType)
+                }
+            }
+            for constraint in constraints {
+                for name in constraint.trimmedDescription.split(separator: "&") {
                     var name = name.filter { !$0.isWhitespace }
                     if name.hasPrefix("Swift.") { name.removeFirst("Swift.".count) }
                     switch name {
                     case "Sendable":
                         isSendable = true
-                    case "Copyable", "Escapable", "SendableMetatype":
+                    case "Copyable", "~Copyable", "Escapable", "SendableMetatype":
                         break
-                    case "AnyObject", "Actor", "AnyActor":
+                    case "AnyObject", "class":
                         unsupported.append(UnsupportedRequirement(
                             kind: "inherited constraint",
                             name: name,
-                            reason: "the proxy is a struct and cannot satisfy a class or actor constraint",
-                            node: Syntax(inherited.type)
+                            reason: Self.classConstraintReason,
+                            node: Syntax(constraint)
+                        ))
+                    case "Actor", "AnyActor":
+                        unsupported.append(UnsupportedRequirement(
+                            kind: "inherited constraint",
+                            name: name,
+                            reason: "a proxy would be a different actor from the plugin, with its own identity and isolation",
+                            node: Syntax(constraint)
                         ))
                     default:
                         unsupported.append(UnsupportedRequirement(
                             kind: "inherited protocol",
                             name: name,
                             reason: "a macro cannot see the requirements of an inherited protocol",
-                            node: Syntax(inherited.type)
+                            node: Syntax(constraint)
                         ))
                     }
                 }
             }
+            // `@objc` makes a protocol class-constrained without saying so.
+            for attribute in protocolDeclaration.attributes {
+                if let attribute = attribute.as(AttributeSyntax.self),
+                   attribute.attributeName.trimmedDescription == "objc" {
+                    unsupported.append(UnsupportedRequirement(
+                        kind: "attribute",
+                        name: "@objc",
+                        reason: Self.classConstraintReason,
+                        node: Syntax(attribute)
+                    ))
+                }
+            }
         }
+
+        /// A class proxy could forward setters, but every `instance` would be
+        /// a new object that is not the plugin, so there is no coherent proxy.
+        private static let classConstraintReason =
+            "a proxy would be a different object from the plugin, so identity (===), weak references and ObjectIdentifier would not refer to it"
+    }
+
+    /// A parameter clause rewritten so every parameter has a usable name, and
+    /// the argument list that forwards those parameters.
+    private struct ForwardedParameters {
+        let clause: FunctionParameterClauseSyntax
+        let arguments: String
+
+        /// A function labels an argument with a parameter's only name; a
+        /// subscript labels it only when the parameter has two names.
+        init(_ originalClause: FunctionParameterClauseSyntax, isSubscript: Bool) {
+            var localNames = Set(originalClause.parameters.map { parameter in
+                (parameter.secondName ?? parameter.firstName).text.filter { $0 != "`" }
+            })
+            var arguments: [String] = []
+            var parameters: [FunctionParameterSyntax] = []
+            for (index, original) in originalClause.parameters.enumerated() {
+                var parameter = original
+                if parameter.defaultValue != nil {
+                    parameter = parameter
+                        .with(\.type, parameter.type.trimmed)
+                        .with(\.defaultValue, nil)
+                }
+
+                let localToken = parameter.secondName ?? parameter.firstName
+                var local = localToken.trimmedDescription
+                if local == "_" {
+                    // `_: Int` and `label _: Int` name nothing to forward.
+                    local = "_arg\(index)"
+                    while !localNames.insert(local).inserted {
+                        local += "_"
+                    }
+                    parameter = parameter
+                        .with(\.firstName, parameter.firstName.with(\.trailingTrivia, .space))
+                        .with(\.secondName, .identifier(local))
+                } else if Self.reservedWords.contains(local) {
+                    // `for: Int` is a legal parameter, but its name needs
+                    // backticks to be used as a value.
+                    local = "`\(local)`"
+                }
+
+                var value = local
+                let type = parameter.type
+                if type.trimmedDescription.hasPrefix("inout ") {
+                    value = "&\(local)"
+                } else if type.is(PackExpansionTypeSyntax.self) {
+                    value = "repeat each \(local)"
+                } else if let attributed = type.as(AttributedTypeSyntax.self),
+                          attributed.attributes.contains(where: {
+                              $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "autoclosure"
+                          }) {
+                    // An autoclosure parameter is forwarded by calling it
+                    // inside the new autoclosure the callee builds.
+                    let effects = attributed.baseType.as(FunctionTypeSyntax.self)?.effectSpecifiers
+                    value = (effects?.throwsClause != nil ? "try " : "")
+                        + (effects?.asyncSpecifier != nil ? "await " : "")
+                        + "\(local)()"
+                }
+
+                let hasLabel = parameter.firstName.text != "_"
+                    && (!isSubscript || original.secondName != nil)
+                arguments.append(hasLabel ? "\(parameter.firstName.trimmedDescription): \(value)" : value)
+                parameters.append(parameter)
+            }
+            self.clause = originalClause.with(\.parameters, FunctionParameterListSyntax(parameters))
+            self.arguments = arguments.joined(separator: ", ")
+        }
+
+        /// Words that are legal as a parameter's only name but not as an
+        /// expression. The parser reports them as plain identifiers there.
+        /// `await` is a contextual keyword, and it starts an expression.
+        private static let reservedWords: Set<String> = [
+            "Any", "Self", "as", "associatedtype", "await", "break", "case", "catch", "class", "continue",
+            "default", "defer", "deinit", "do", "else", "enum", "extension", "fallthrough", "false",
+            "fileprivate", "for", "func", "guard", "if", "import", "in", "init", "inout", "internal",
+            "is", "let", "nil", "operator", "precedencegroup", "private", "protocol", "public",
+            "repeat", "rethrows", "return", "self", "static", "struct", "subscript", "super",
+            "switch", "throw", "throws", "true", "try", "typealias", "var", "where", "while",
+        ]
+    }
+
+    /// The accessors of a property or subscript requirement, if the proxy can
+    /// forward them.
+    private enum ForwardedGetter {
+        case getter(AccessorDeclSyntax)
+        case unsupported(String)
+
+        init(_ accessorBlock: AccessorBlockSyntax?) {
+            guard
+                let accessorBlock,
+                case .accessors(let accessors) = accessorBlock.accessors,
+                let getter = accessors.first(where: { $0.accessorSpecifier.text == "get" })
+            else {
+                self = .unsupported("only get-only requirements are supported")
+                return
+            }
+            if accessors.contains(where: { $0.accessorSpecifier.text == "set" }) {
+                self = .unsupported(
+                    "settable requirements are unsupported, because a write through the proxy would be lost on a value-type plugin"
+                )
+            } else if Self.isMutating(getter) {
+                self = .unsupported("mutating getters are unsupported")
+            } else {
+                self = .getter(getter)
+            }
+        }
+
+        /// swift-syntax 604 keeps every modifier of an accessor in `modifiers`
+        /// and deprecates `modifier`, which returns only the first, so
+        /// `borrowing mutating get` would read as not mutating. Earlier
+        /// versions have only `modifier`.
+        private static func isMutating(_ accessor: AccessorDeclSyntax) -> Bool {
+            #if canImport(SwiftSyntax604)
+            accessor.modifiers.contains { $0.name.text == "mutating" }
+            #else
+            accessor.modifier?.name.text == "mutating"
+            #endif
+        }
+    }
+
+    /// `Self` in a requirement is the plugin's own type. The proxy is a
+    /// different type, so it can neither produce nor accept one.
+    private static func mentionsSelf(_ requirement: some SyntaxProtocol) -> Bool {
+        requirement.tokens(viewMode: .sourceAccurate).contains { $0.tokenKind == .keyword(.Self) }
+    }
+
+    private static let selfReason = "'Self' is the plugin's own type, which the proxy cannot produce or accept"
+
+    /// Modifiers a forwarding member must repeat to satisfy the requirement.
+    private static func modifierPrefix(_ modifiers: DeclModifierListSyntax) -> String {
+        modifiers
+            .filter { $0.name.text == "nonisolated" }
+            .map { "\($0.trimmedDescription) " }
+            .joined()
+    }
+
+    /// Stands in for the proxy that was not generated. `@DyLibConnect` builds
+    /// its `instance` by calling `<Interface>LazyProxy { ... }`, so this turns
+    /// "cannot find type" into an error that says why and what to use instead.
+    /// It also takes the name, so a hand-written `<Interface>LazyProxy` collides.
+    private static func unavailableProxy(
+        protocolName: String,
+        availability: String,
+        because why: String
+    ) -> DeclSyntax {
+        let specName = PluginNaming.specName(for: protocolName)
+        let message = (
+            "\(protocolName) has no lazy proxy because \(why). "
+                + "@DyLibConnect needs one to provide 'instance'. Load the plugin with "
+                + "\(specName).load(from:), or keep a DyLibLazyPlugin<\(specName)> and call loadIfNeeded()."
+        ).filter { $0 != "\"" && $0 != "\\" && !$0.isNewline }
+        return DeclSyntax(stringLiteral: """
+        \(availability)@available(*, unavailable, message: "\(message)")
+        public func \(PluginNaming.proxyName(for: protocolName))(_ resolve: () throws -> any \(protocolName)) -> any \(protocolName) {
+            fatalError()
+        }
+        """)
     }
 
     /// Attributes copied onto a forwarding member, each on its own line.
@@ -304,9 +493,15 @@ public struct DyLibInterfaceMacro: PeerMacro {
             }
         }
         """)
-        guard proxyEnabled else { return [spec] }
+        guard proxyEnabled else {
+            return [spec, unavailableProxy(
+                protocolName: protocolName,
+                availability: availability,
+                because: "it is declared @DyLibInterface(proxy: false)"
+            )]
+        }
 
-        let inheritance = Inheritance(protocolDeclaration.inheritanceClause)
+        let inheritance = Inheritance(protocolDeclaration)
         var proxyMembers: [ProxyMember] = []
         var unsupportedRequirements = inheritance.unsupported
         for member in protocolDeclaration.memberBlock.members {
@@ -327,10 +522,23 @@ public struct DyLibInterfaceMacro: PeerMacro {
                     node: Syntax(initializer.initKeyword)
                 ))
             } else if let subscriptDeclaration = member.decl.as(SubscriptDeclSyntax.self) {
+                switch forwardingSubscript(subscriptDeclaration) {
+                case .success(let member): proxyMembers.append(member)
+                case .failure(let unsupported): unsupportedRequirements.append(unsupported)
+                }
+            } else if let conditional = member.decl.as(IfConfigDeclSyntax.self) {
                 unsupportedRequirements.append(UnsupportedRequirement(
-                    name: "subscript",
-                    reason: "subscript requirements are unsupported",
-                    node: Syntax(subscriptDeclaration.subscriptKeyword)
+                    kind: "conditional block",
+                    name: "#if",
+                    reason: "a macro cannot tell which requirements a conditional compilation block declares",
+                    node: Syntax(conditional)
+                ))
+            } else if let macro = member.decl.as(MacroExpansionDeclSyntax.self) {
+                unsupportedRequirements.append(UnsupportedRequirement(
+                    kind: "macro",
+                    name: "#\(macro.macroName.text)",
+                    reason: "a macro cannot see the requirements another macro declares",
+                    node: Syntax(macro)
                 ))
             } else if let associatedType = member.decl.as(AssociatedTypeDeclSyntax.self) {
                 unsupportedRequirements.append(UnsupportedRequirement(
@@ -351,7 +559,14 @@ public struct DyLibInterfaceMacro: PeerMacro {
                     )
                 ))
             }
-            return [spec]
+            let first = unsupportedRequirements[0]
+            let others = unsupportedRequirements.count - 1
+            return [spec, unavailableProxy(
+                protocolName: protocolName,
+                availability: availability,
+                because: "of \(first.kind) '\(first.name)': \(first.reason)"
+                    + (others > 0 ? " (and \(others) more)" : "")
+            )]
         }
 
         let forwardedDeclarations = proxyMembers
@@ -375,7 +590,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
                 self._resolve = resolve
             }
 
-            private func _resolved() -> any \(protocolName) {
+            nonisolated private func _resolved() -> any \(protocolName) {
                 do {
                     return try _resolve()
                 } catch {
@@ -409,30 +624,20 @@ public struct DyLibInterfaceMacro: PeerMacro {
                 node: Syntax(function.name)
             )
         }
+        if mentionsSelf(function) {
+            return UnsupportedRequirement(
+                name: function.name.text,
+                reason: selfReason,
+                node: Syntax(function.name)
+            )
+        }
         return nil
     }
 
     private static func forwardingFunction(_ function: FunctionDeclSyntax) -> ProxyMember {
-        var signature = function.signature
-        signature.parameterClause.parameters = FunctionParameterListSyntax(
-            signature.parameterClause.parameters.map { parameter in
-                guard parameter.defaultValue != nil else { return parameter }
-                return parameter
-                    .with(\.type, parameter.type.trimmed)
-                    .with(\.defaultValue, nil)
-            }
-        )
-
-        let arguments = function.signature.parameterClause.parameters.map { parameter in
-            let localName = (parameter.secondName ?? parameter.firstName).trimmedDescription
-            let value = parameter.type.trimmedDescription.hasPrefix("inout ")
-                ? "&\(localName)"
-                : localName
-            if parameter.firstName.text == "_" {
-                return value
-            }
-            return "\(parameter.firstName.trimmedDescription): \(value)"
-        }.joined(separator: ", ")
+        let parameters = ForwardedParameters(function.signature.parameterClause, isSubscript: false)
+        let signature = function.signature.with(\.parameterClause, parameters.clause)
+        let arguments = parameters.arguments
 
         let effects = function.signature.effectSpecifiers
         let forwarding = Forwarding(
@@ -443,7 +648,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
         let genericParameters = function.genericParameterClause?.trimmedDescription ?? ""
         let whereClause = function.genericWhereClause.map { " \($0.trimmedDescription)" } ?? ""
         return ProxyMember(declaration: """
-            \(attributePrefix(function.attributes))public func \(function.name.trimmedDescription)\(genericParameters)\(signature.trimmedDescription)\(whereClause) {
+            \(attributePrefix(function.attributes))\(modifierPrefix(function.modifiers))public func \(function.name.trimmedDescription)\(genericParameters)\(signature.trimmedDescription)\(whereClause) {
                 \(forwarding.effectPrefix)\(forwarding.resolve).\(function.name.trimmedDescription)(\(arguments))
             }
             """)
@@ -468,25 +673,24 @@ public struct DyLibInterfaceMacro: PeerMacro {
                 ))
                 continue
             }
-            guard
-                let type = binding.typeAnnotation?.type.trimmedDescription,
-                let accessorBlock = binding.accessorBlock,
-                case .accessors(let accessors) = accessorBlock.accessors,
-                let getter = accessors.first(where: { $0.accessorSpecifier.text == "get" })
-            else {
+            guard let type = binding.typeAnnotation?.type.trimmedDescription else {
                 unsupported.append(UnsupportedRequirement(
                     name: name,
-                    reason: "only get-only property requirements are supported",
+                    reason: "only get-only requirements are supported",
                     node: diagnosticNode
                 ))
                 continue
             }
-            if accessors.contains(where: { $0.accessorSpecifier.text == "set" }) {
-                unsupported.append(UnsupportedRequirement(
-                    name: name,
-                    reason: "settable property requirements are unsupported",
-                    node: diagnosticNode
-                ))
+            let getter: AccessorDeclSyntax
+            switch ForwardedGetter(binding.accessorBlock) {
+            case .getter(let accessor):
+                getter = accessor
+            case .unsupported(let reason):
+                unsupported.append(UnsupportedRequirement(name: name, reason: reason, node: diagnosticNode))
+                continue
+            }
+            guard !mentionsSelf(binding) else {
+                unsupported.append(UnsupportedRequirement(name: name, reason: selfReason, node: diagnosticNode))
                 continue
             }
 
@@ -494,7 +698,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
                 isAsync: getter.effectSpecifiers?.asyncSpecifier != nil,
                 throwsClause: getter.effectSpecifiers?.throwsClause
             )
-            let attributes = attributePrefix(variable.attributes)
+            let attributes = attributePrefix(variable.attributes) + modifierPrefix(variable.modifiers)
             let getterEffects = getter.effectSpecifiers.map { " \($0.trimmedDescription)" } ?? ""
             if getterEffects.isEmpty {
                 members.append(ProxyMember(declaration: """
@@ -513,6 +717,62 @@ public struct DyLibInterfaceMacro: PeerMacro {
             }
         }
         return (members, unsupported)
+    }
+
+    private static func forwardingSubscript(
+        _ declaration: SubscriptDeclSyntax
+    ) -> Result<ProxyMember, UnsupportedRequirement> {
+        func unsupported(_ reason: String) -> Result<ProxyMember, UnsupportedRequirement> {
+            .failure(UnsupportedRequirement(
+                name: "subscript",
+                reason: reason,
+                node: Syntax(declaration.subscriptKeyword)
+            ))
+        }
+        if declaration.modifiers.contains(where: { ["static", "class"].contains($0.name.text) }) {
+            return unsupported("static requirements are unsupported")
+        }
+        let getter: AccessorDeclSyntax
+        switch ForwardedGetter(declaration.accessorBlock) {
+        case .getter(let accessor): getter = accessor
+        case .unsupported(let reason): return unsupported(reason)
+        }
+        if declaration.parameterClause.parameters.contains(where: { $0.ellipsis != nil }) {
+            return unsupported("variadic parameters cannot be forwarded")
+        }
+        if declaration.parameterClause.parameters.contains(where: { $0.type.is(PackExpansionTypeSyntax.self) }) {
+            // The compiler cannot compile the forwarding subscript expression.
+            return unsupported("parameter packs in subscript indices cannot be forwarded")
+        }
+        if mentionsSelf(declaration) {
+            return unsupported(selfReason)
+        }
+
+        let parameters = ForwardedParameters(declaration.parameterClause, isSubscript: true)
+        let forwarding = Forwarding(
+            isAsync: getter.effectSpecifiers?.asyncSpecifier != nil,
+            throwsClause: getter.effectSpecifiers?.throwsClause
+        )
+        let genericParameters = declaration.genericParameterClause?.trimmedDescription ?? ""
+        let whereClause = declaration.genericWhereClause.map { " \($0.trimmedDescription)" } ?? ""
+        let head = attributePrefix(declaration.attributes) + modifierPrefix(declaration.modifiers)
+            + "public subscript\(genericParameters)\(parameters.clause.trimmedDescription) "
+            + "\(declaration.returnClause.trimmedDescription)\(whereClause)"
+        let body = "\(forwarding.effectPrefix)\(forwarding.resolve)[\(parameters.arguments)]"
+        guard let getterEffects = getter.effectSpecifiers else {
+            return .success(ProxyMember(declaration: """
+                \(head) {
+                    \(body)
+                }
+                """))
+        }
+        return .success(ProxyMember(declaration: """
+            \(head) {
+                get \(getterEffects.trimmedDescription) {
+                    \(body)
+                }
+            }
+            """))
     }
 }
 
