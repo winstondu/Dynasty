@@ -101,7 +101,7 @@
 <line x1="918" y1="942" x2="594" y2="942" stroke="#334155" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arrowOpen)"/>
 <text class="m h" x="755.0" y="935" text-anchor="middle">UnsafeMutableRawPointer (header)</text>
 <rect x="602" y="958" width="271" height="44" rx="6" fill="#fef2f2" stroke="#fca5a5"/>
-<text class="n" xml:space="preserve" x="612" y="977">validate magic, ABI, spec identity</text>
+<text class="n" xml:space="preserve" x="612" y="977">check magic, ABI, spec, fingerprint</text>
 <text class="n" xml:space="preserve" x="612" y="993">(see entry-header.svg)</text>
 <line x1="592" y1="1028" x2="916" y2="1028" stroke="#334155" stroke-width="1.4" marker-end="url(#arrow)"/>
 <text class="m h" x="755.0" y="1021" text-anchor="middle">entry.makeInstance()</text>
