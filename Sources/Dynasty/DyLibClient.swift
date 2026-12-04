@@ -13,14 +13,20 @@ import Foundation
 /// A fallback answers `resolve()`, which is what a connection's `instance`
 /// calls, once a load has failed.
 ///
-/// A load whose plugin code used another connection's scoped override gives a
-/// plugin built from that override. Its outcome is kept for the override's
-/// scope only: see `withOverride`.
+/// When library selection or plugin initialization uses another connection's
+/// scoped override, the load's outcome is kept within that override's scope.
 public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     private enum State {
         case idle
-        case loading
+        case loading(LoadAttempt)
         case loaded(S.Interface)
+    }
+
+    /// A waiter retains the attempt it joined while newer loads can start.
+    /// Its scoped failure is visible only to callers in that same scope.
+    private final class LoadAttempt {
+        var scopedFailure: (scope: DyLibOverrides.Scope, error: any Error)?
+        var isReportingFailure = false
     }
 
     /// What a caller does with the failure of an earlier load.
@@ -218,13 +224,14 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
                     condition.unlock()
                     throw lastFailure
                 }
-                state = .loading
+                let attempt = LoadAttempt()
+                state = .loading(attempt)
                 loaderThread = pthread_self()
                 tracker.beginLoading(connection, named: interfaceName, on: thread)
                 condition.unlock()
-                return try load(connection: connection, thread: thread, in: scope)
+                return try load(attempt, connection: connection, thread: thread, in: scope)
 
-            case .loading:
+            case .loading(let attempt):
                 // Another thread is loading: wait for its result, unless this
                 // thread is (directly or through other waiting threads) the
                 // one it depends on.
@@ -239,6 +246,12 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
                 // cycle formed in the meantime.
                 tracker.endWaiting(on: thread)
                 waitedForLoad = true
+                if policy != .retry, let failure = attempt.scopedFailure,
+                   failure.scope === scope, DyLibOverrides.noteRead() {
+                    waitForFailureReport { attempt.isReportingFailure }
+                    condition.unlock()
+                    throw failure.error
+                }
                 if let waited = stalled, let logger {
                     condition.unlock()
                     logger.didStall(DyLibLoadStall(
@@ -256,21 +269,29 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// and wakes every waiter. After a failure the state is idle again, so the
     /// next caller retries.
     ///
-    /// A load whose plugin code read a scoped override, itself or in a task
-    /// it created, is not published: its outcome goes to the override's
-    /// scope, and the connection is left as it was for everyone outside that
-    /// scope.
+    /// When library selection or plugin initialization reads a scoped
+    /// override, directly or in a task it creates, the outcome stays in the
+    /// override's scope.
     private func load(
+        _ attempt: LoadAttempt,
         connection: DyLibLoadTracker.Connection,
         thread: DyLibLoadTracker.ThreadID,
         in scope: DyLibOverrides.Scope?
     ) throws -> S.Interface {
-        let library = library()
-        logger?.willLoad(DyLibLoadStart(interface: interfaceName, path: library.path))
-        // The clock is read only when someone is listening.
-        let start = logger == nil ? 0 : DispatchTime.now().uptimeNanoseconds
-
-        let (result, readOverride) = DyLibOverrides.trackingReads { try loadOperation(library) }
+        let callerOverrides = DyLibOverrides.current
+        var path = ""
+        var start: UInt64 = 0
+        let (result, readOverride) = DyLibOverrides.trackingReads {
+            let library = library()
+            path = library.path
+            if let logger {
+                DyLibOverrides.$current.withValue(callerOverrides) {
+                    logger.willLoad(DyLibLoadStart(interface: interfaceName, path: library.path))
+                }
+                start = DispatchTime.now().uptimeNanoseconds
+            }
+            return try loadOperation(library)
+        }
         let scope = readOverride ? scope : nil
         let failure: DyLibError?
         if case .failure(let error as DyLibError) = result {
@@ -292,6 +313,10 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         loaderThread = nil
         if let scope {
             scope.keep(result.map { $0 as Any }, for: self)
+            if case .failure(let error) = result {
+                attempt.scopedFailure = (scope, error)
+                attempt.isReportingFailure = reports
+            }
         } else {
             switch result {
             case .success(let instance):
@@ -320,13 +345,14 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         if reports, let logger {
             logger.didLoad(DyLibLoadResult(
                 interface: interfaceName,
-                path: library.path,
+                path: path,
                 duration: Self.seconds(since: start),
                 error: failure
             ))
         }
         if reports, failure != nil {
             condition.withLock {
+                attempt.isReportingFailure = false
                 failuresBeingReported[thread] = nil
                 if reportsFailure, let index = failureReporters.lastIndex(of: thread) {
                     failureReporters.remove(at: index)
@@ -347,11 +373,16 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
         guard !failureReporters.isEmpty, !failureReporters.contains(thread) else {
             return false
         }
+        waitForFailureReport { !failureReporters.isEmpty }
+        return true
+    }
+
+    private func waitForFailureReport(while isReporting: () -> Bool) {
+        guard isReporting() else { return }
         let deadline = Date().addingTimeInterval(stallThreshold)
-        while !failureReporters.isEmpty {
+        while isReporting() {
             if !condition.wait(until: deadline) { break }
         }
-        return true
     }
 
     /// Waits, with the lock held on entry and exit, until woken. The loading
@@ -486,7 +517,14 @@ public final class DyLibLazyPlugin<S: DyLibPluginSpec>: @unchecked Sendable {
     /// views are evaluated outside any scope `withOverride` could cover. In a
     /// test run or a shipped app it does nothing, so it cannot leak there.
     public func overrideForPreviews(_ implementation: S.Interface?) {
-        condition.withLock { previewOverride = implementation }
+        guard honorsPreviewOverride else { return }
+        let previous = condition.withLock {
+            let previous = previewOverride
+            previewOverride = implementation
+            return previous
+        }
+        // Releasing an implementation can run its deinitializer.
+        withExtendedLifetime(previous) {}
     }
 
     private func overrides(adding implementation: S.Interface) -> DyLibOverrides {
@@ -641,8 +679,8 @@ struct DyLibOverrides: @unchecked Sendable {
         current.load?.noteRead() ?? true
     }
 
-    /// Runs plugin code, or a fallback's `init()`, and reports whether it
-    /// read a scoped override, itself or in a task it created.
+    /// Runs loading code or a fallback's initializer and reports whether it
+    /// read a scoped override directly or in a task it created.
     static func trackingReads<T>(
         _ body: () throws -> T
     ) -> (result: Result<T, any Error>, readOverride: Bool) {

@@ -214,31 +214,38 @@ import Testing
 
     // MARK: When the plugin cannot be loaded
 
-    @Test func preloadsWaitingOnALoadThatFailsShareItsFailure() async {
+    @Test(arguments: [false, true])
+    func preloadsWaitingOnALoadThatFailsShareItsFailure(readsScopedOverride: Bool) async {
         // Every preload has arrived by the time the one load fails.
         let attempts = Counter()
+        let selector = connection { Plugin() }
         let greeter = connection(fallback: { Standby() }) {
             _ = attempts.increment()
+            if readsScopedOverride { _ = try selector.loadIfNeeded() }
             Thread.sleep(forTimeInterval: 0.3)
             throw missing
         }
 
-        let failures = await withTaskGroup(of: Bool.self) { group in
-            for _ in 1...8 {
-                group.addTask {
-                    do {
-                        try await greeter.preload()
-                        return false
-                    } catch {
-                        return error as? DyLibError == missing
+        await selector.withOverride(Fake()) {
+            let failures = await withTaskGroup(of: Bool.self) { group in
+                for _ in 1...8 {
+                    group.addTask {
+                        do {
+                            try await greeter.preload()
+                            return false
+                        } catch {
+                            return error as? DyLibError == missing
+                        }
                     }
                 }
+                return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
             }
-            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
-        }
 
-        #expect(failures == 8)
-        #expect(attempts.current == 1)
+            #expect(failures == 8)
+            #expect(attempts.current == 1)
+            #expect(throws: missing) { try greeter.loadIfNeeded() }
+            #expect(attempts.current == 2)
+        }
     }
 
     @Test func aFailedPreloadThrowsTheLoadError() async {

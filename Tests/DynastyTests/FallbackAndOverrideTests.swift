@@ -611,6 +611,26 @@ import Testing
         try #expect(picky.resolve().greet() == "plugin")
     }
 
+    @Test func aLibraryChosenUsingAnOverrideDoesNotCacheFailureOutsideTheScope() throws {
+        let selector = connection(fallback: nil) { Plugin() }
+        let paths = Collected<String>()
+        let prefix = NSTemporaryDirectory() + UUID().uuidString
+        let greeter = DyLibLazyPlugin<GreeterSpec>(
+            library: {
+                let selection = try! selector.loadIfNeeded().greet()
+                paths.append(selection)
+                return DyLibLibrary(path: prefix + "-" + selection)
+            },
+            fallback: { Standby() }
+        )
+
+        try selector.withOverride(Fake("scoped")) {
+            try #expect(greeter.resolve().greet() == "standby")
+        }
+        try #expect(greeter.resolve().greet() == "standby")
+        #expect(paths.all == ["scoped", "plugin"])
+    }
+
     @Test func aFallbackBuiltFromAnOverrideIsNotKeptAfterTheScope() throws {
         let greeter = connection(fallback: nil) { Plugin() }
         let made = Counter()
@@ -705,9 +725,15 @@ import Testing
     @Test func aPreviewOverrideDoesNothingOutsideAPreviewProcess() throws {
         // This test run is not a preview, which is the default being checked.
         let greeter = connection(fallback: nil) { Plugin() }
+        weak var retained: Fake?
 
-        greeter.overrideForPreviews(Fake("preview"))
+        do {
+            let implementation = Fake("preview")
+            retained = implementation
+            greeter.overrideForPreviews(implementation)
+        }
 
+        #expect(retained == nil)
         try #expect(greeter.resolve().greet() == "plugin")
     }
 
@@ -719,6 +745,20 @@ import Testing
         greeter.overrideForPreviews(nil)
 
         try #expect(greeter.resolve().greet() == "plugin")
+    }
+
+    @Test func removingAPreviewOverrideReleasesItWithTheConnectionUnlocked() {
+        let greeter = connection(fallback: nil) { Plugin() }
+        greeter.honorsPreviewOverride = true
+        let deinitializations = Counter()
+
+        greeter.overrideForPreviews(Fake("preview", onDeinit: {
+            _ = greeter.isLoaded
+            _ = deinitializations.increment()
+        }))
+
+        #expect(finishes(within: 2, threads: [{ greeter.overrideForPreviews(nil) }]))
+        #expect(deinitializations.current == 1)
     }
 
     @Test func aScopedOverrideWinsOverAPreviewOverride() throws {
@@ -749,7 +789,15 @@ private final class Standby: Greeter {
 
 private final class Fake: Greeter {
     private let greeting: String
-    init(_ greeting: String) { self.greeting = greeting }
+    private let onDeinit: (@Sendable () -> Void)?
+
+    init(_ greeting: String, onDeinit: (@Sendable () -> Void)? = nil) {
+        self.greeting = greeting
+        self.onDeinit = onDeinit
+    }
+
+    deinit { onDeinit?() }
+
     func greet() -> String { greeting }
 }
 
