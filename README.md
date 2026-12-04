@@ -196,7 +196,7 @@ Steve Dao's DyLibRuntimeLoader, which Dynasty is based on, mimicked the 2016 sta
 
 ## Usage patterns
 
-**Plugins for a global-actor interface.** The factory that `@DyLibExport` generates calls `init()` on whichever thread loads the plugin, outside any actor, so that initializer must be nonisolated. A type that conforms to a `@MainActor` interface in its declaration infers `@MainActor` for its members, `init()` included, and a plain `public init() {}` then fails to compile with "call to main actor-isolated initializer 'init()' in a synchronous nonisolated context", reported inside the expansion. The macro cannot see the interface's isolation, so it does not diagnose this itself; the two lines of the expansion that the compiler prints above that error say why and what to write. Declare the initializer `nonisolated public init()`. The requirements still run on the interface's actor.
+**Plugins for a global-actor interface.** The factory that `@DyLibExport` generates calls `init()` on whichever thread loads the plugin, outside any actor, so that initializer must be nonisolated. A type that conforms to a `@MainActor` interface in its declaration infers `@MainActor` for its members, `init()` included, and a plain `public init() {}` then fails to compile with "call to main actor-isolated initializer 'init()' in a synchronous nonisolated context", reported inside the expansion. The macro cannot see the interface's isolation, so it does not diagnose this itself; the two lines of the expansion that the compiler prints above that error say why and what to write. Declare the initializer `nonisolated public init()`. Actor-isolated requirements still run on the interface's actor.
 
 ```swift
 @DyLibInterface
