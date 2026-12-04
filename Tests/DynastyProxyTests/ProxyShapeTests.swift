@@ -10,13 +10,13 @@ import Testing
 
 @DyLibInterface
 public protocol LookupService {
-    subscript(index: Int) -> String { get }
+    subscript(_resolved: Int) -> String { get }
     subscript(named name: String) -> Int { get }
     subscript(row row: Int, column: Int) -> Int { get }
     subscript<Key: Hashable>(hashOf key: Key) -> Int { get }
     subscript(_: Bool) -> Bool { get }
     subscript(await: Character) -> String { get }
-    subscript(checked index: Int) -> String { get throws }
+    subscript(checked _resolve: Int) -> String { get throws }
     subscript(remote index: Int) -> String { get async throws }
     subscript(typed index: Int) -> Int { get throws(ServiceError) }
 }
@@ -50,6 +50,7 @@ public protocol ParameterShapeService {
     func value(await: Int) -> Int
     func settle(await: Bool) async throws -> Int
     func difference(_: Int, minus _: Int) -> Int
+    func combine(_: Int, _ _arg0: Int) -> Int
     func lazily(_ value: @autoclosure () -> Int, enabled: Bool) -> Int
     func lazilyThrowing(_ value: @autoclosure () throws -> Int) rethrows -> Int
     func count<each Item>(_ items: repeat each Item) -> Int
@@ -66,6 +67,7 @@ private struct TestParameterShapes: ParameterShapeService {
     func value(await input: Int) -> Int { input + 2 }
     func settle(await flag: Bool) async throws -> Int { flag ? 1 : 0 }
     func difference(_ left: Int, minus right: Int) -> Int { left - right }
+    func combine(_ tens: Int, _ units: Int) -> Int { tens * 10 + units }
     func lazily(_ value: @autoclosure () -> Int, enabled: Bool) -> Int { enabled ? value() : -1 }
     func lazilyThrowing(_ value: @autoclosure () throws -> Int) rethrows -> Int { try value() }
     func count<each Item>(_ items: repeat each Item) -> Int {
@@ -150,6 +152,7 @@ private final class TestObject: ObjectService {
         let proxy = ParameterShapeServiceLazyProxy { TestParameterShapes() }
         #expect(proxy.value(for: 4) == 5)
         #expect(proxy.difference(9, minus: 2) == 7)
+        #expect(proxy.combine(4, 2) == 42)
     }
 
     @Test func parametersNamedAwaitAreForwarded() async throws {

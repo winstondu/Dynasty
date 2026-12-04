@@ -55,13 +55,18 @@ private enum PluginNaming {
 /// A stable hash of what a protocol requires, so that a plugin compiled
 /// against one body of the protocol can be told apart from another.
 private enum InterfaceFingerprint {
-    /// Covers the protocol's name, its primary associated types, its
-    /// inheritance clause, its `where` clause, its attributes, and every
-    /// member in declaration order (the order fixes the witness table layout).
+    /// Covers the protocol's name, declaration modifiers, primary associated
+    /// types, inheritance and `where` clauses, attributes, and all members in
+    /// declaration order (the order fixes the witness table layout).
     /// Whitespace and comments do not count; anything else does, so a change
     /// that happens to be ABI-compatible still asks for a plugin rebuild.
     static func literal(for declaration: ProtocolDeclSyntax) -> String {
         var parts = [declaration.name.text]
+        // Every supported declaration is public. Other modifiers can change
+        // its requirements, for example by opting out of inherited isolation.
+        parts += declaration.modifiers
+            .filter { $0.name.text != "public" }
+            .map { tokens(of: $0) }
         if let primaryAssociatedTypes = declaration.primaryAssociatedTypeClause {
             parts.append(tokens(of: primaryAssociatedTypes))
         }
@@ -171,7 +176,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
 
     /// How a forwarding body reaches the plugin and which effect keywords it needs.
     private struct Forwarding {
-        /// `(try _resolve())` rethrows a load failure; `_resolved()` traps on it.
+        /// `(try self._resolve())` rethrows a load failure; `self._resolved()` traps on it.
         let resolve: String
         let effectPrefix: String
 
@@ -183,7 +188,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
             let propagatesLoadFailure = canThrow
                 && throwsClause?.throwsSpecifier.tokenKind == .keyword(.throws)
                 && (thrownType == nil || ["any Error", "any Swift.Error"].contains(thrownType))
-            resolve = propagatesLoadFailure ? "(try _resolve())" : "_resolved()"
+            resolve = propagatesLoadFailure ? "(try self._resolve())" : "self._resolved()"
             effectPrefix = (canThrow ? "try " : "") + (isAsync ? "await " : "")
         }
     }
@@ -264,6 +269,9 @@ public struct DyLibInterfaceMacro: PeerMacro {
         /// A function labels an argument with a parameter's only name; a
         /// subscript labels it only when the parameter has two names.
         init(_ originalClause: FunctionParameterClauseSyntax, isSubscript: Bool) {
+            var localNames = Set(originalClause.parameters.map { parameter in
+                (parameter.secondName ?? parameter.firstName).text.filter { $0 != "`" }
+            })
             var arguments: [String] = []
             var parameters: [FunctionParameterSyntax] = []
             for (index, original) in originalClause.parameters.enumerated() {
@@ -279,6 +287,9 @@ public struct DyLibInterfaceMacro: PeerMacro {
                 if local == "_" {
                     // `_: Int` and `label _: Int` name nothing to forward.
                     local = "_arg\(index)"
+                    while !localNames.insert(local).inserted {
+                        local += "_"
+                    }
                     parameter = parameter
                         .with(\.firstName, parameter.firstName.with(\.trailingTrivia, .space))
                         .with(\.secondName, .identifier(local))
@@ -728,6 +739,10 @@ public struct DyLibInterfaceMacro: PeerMacro {
         }
         if declaration.parameterClause.parameters.contains(where: { $0.ellipsis != nil }) {
             return unsupported("variadic parameters cannot be forwarded")
+        }
+        if declaration.parameterClause.parameters.contains(where: { $0.type.is(PackExpansionTypeSyntax.self) }) {
+            // The compiler cannot compile the forwarding subscript expression.
+            return unsupported("parameter packs in subscript indices cannot be forwarded")
         }
         if mentionsSelf(declaration) {
             return unsupported(selfReason)

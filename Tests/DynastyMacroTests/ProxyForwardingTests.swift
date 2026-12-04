@@ -3,7 +3,7 @@
 // Each case is one protocol requirement and the exact member the proxy must
 // forward it with, so a failure names the requirement that regressed. To cover
 // a new kind of requirement, add one row. The members are printed through
-// swift-syntax's formatter, which is why a subscript reads `_resolved() [index]`.
+// swift-syntax's formatter, which is why a subscript reads `self._resolved() [index]`.
 //
 // These check the generated text. `Tests/DynastyProxyTests` compiles the same
 // shapes in Swift 6 mode and calls them, which is what proves they conform.
@@ -24,7 +24,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func ping() -> String",
         proxyMember: """
         public func ping() -> String {
-            _resolved().ping()
+            self._resolved().ping()
         }
         """
     ),
@@ -33,7 +33,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func fetch(_ id: Int) throws -> String",
         proxyMember: """
         public func fetch(_ id: Int) throws -> String {
-            try (try _resolve()).fetch(id)
+            try (try self._resolve()).fetch(id)
         }
         """
     ),
@@ -42,7 +42,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func load() async throws -> Int",
         proxyMember: """
         public func load() async throws -> Int {
-            try await (try _resolve()).load()
+            try await (try self._resolve()).load()
         }
         """
     ),
@@ -51,7 +51,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func each(_ body: (Int) throws -> Void) rethrows",
         proxyMember: """
         public func each(_ body: (Int) throws -> Void) rethrows {
-            try _resolved().each(body)
+            try self._resolved().each(body)
         }
         """
     ),
@@ -60,7 +60,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func typed() throws(ServiceError) -> Int",
         proxyMember: """
         public func typed() throws(ServiceError) -> Int {
-            try _resolved().typed()
+            try self._resolved().typed()
         }
         """
     ),
@@ -69,7 +69,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func anyTyped() throws(any Error) -> Int",
         proxyMember: """
         public func anyTyped() throws(any Error) -> Int {
-            try (try _resolve()).anyTyped()
+            try (try self._resolve()).anyTyped()
         }
         """
     ),
@@ -78,7 +78,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func never() throws(Never) -> Int",
         proxyMember: """
         public func never() throws(Never) -> Int {
-            _resolved().never()
+            self._resolved().never()
         }
         """
     ),
@@ -88,7 +88,7 @@ private let forwardedRequirements: [Forwarded] = [
         proxyMember: """
         @MainActor
         public func render() -> String {
-            _resolved().render()
+            self._resolved().render()
         }
         """
     ),
@@ -98,7 +98,7 @@ private let forwardedRequirements: [Forwarded] = [
         proxyMember: """
         @discardableResult
         public func bump() -> Int {
-            _resolved().bump()
+            self._resolved().bump()
         }
         """
     ),
@@ -109,7 +109,7 @@ private let forwardedRequirements: [Forwarded] = [
         @available(macOS 12, *)
         @MainActor
         public func modern() -> String {
-            _resolved().modern()
+            self._resolved().modern()
         }
         """
     ),
@@ -118,7 +118,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func render<T>(_ value: T, count: Int = 1, into buffer: inout String) where T: Sendable",
         proxyMember: """
         public func render<T>(_ value: T, count: Int, into buffer: inout String) where T: Sendable {
-            _resolved().render(value, count: count, into: &buffer)
+            self._resolved().render(value, count: count, into: &buffer)
         }
         """
     ),
@@ -127,7 +127,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "var name: String { get }",
         proxyMember: """
         public var name: String {
-            _resolved().name
+            self._resolved().name
         }
         """
     ),
@@ -137,7 +137,7 @@ private let forwardedRequirements: [Forwarded] = [
         proxyMember: """
         @MainActor
         public var title: String {
-            _resolved().title
+            self._resolved().title
         }
         """
     ),
@@ -147,7 +147,7 @@ private let forwardedRequirements: [Forwarded] = [
         proxyMember: """
         public var remoteName: String {
             get async throws {
-                try await (try _resolve()).remoteName
+                try await (try self._resolve()).remoteName
             }
         }
         """
@@ -157,7 +157,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "nonisolated var label: String { get }",
         proxyMember: """
         nonisolated public var label: String {
-            _resolved().label
+            self._resolved().label
         }
         """
     ),
@@ -167,7 +167,7 @@ private let forwardedRequirements: [Forwarded] = [
         proxyMember: """
         public var typedValue: Int {
             get throws(ServiceError) {
-                try _resolved().typedValue
+                try self._resolved().typedValue
             }
         }
         """
@@ -177,7 +177,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func value(for: Int) -> Int",
         proxyMember: """
         public func value(for: Int) -> Int {
-            _resolved().value(for: `for`)
+            self._resolved().value(for: `for`)
         }
         """
     ),
@@ -186,7 +186,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func value(await: Int) -> Int",
         proxyMember: """
         public func value(await: Int) -> Int {
-            _resolved().value(await: `await`)
+            self._resolved().value(await: `await`)
         }
         """
     ),
@@ -195,7 +195,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func settle(await: Bool) async throws -> Int",
         proxyMember: """
         public func settle(await: Bool) async throws -> Int {
-            try await (try _resolve()).settle(await: `await`)
+            try await (try self._resolve()).settle(await: `await`)
         }
         """
     ),
@@ -204,7 +204,16 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func difference(_: Int, minus _: Int) -> Int",
         proxyMember: """
         public func difference(_ _arg0: Int, minus _arg1: Int) -> Int {
-            _resolved().difference(_arg0, minus: _arg1)
+            self._resolved().difference(_arg0, minus: _arg1)
+        }
+        """
+    ),
+    Forwarded(
+        "a generated parameter name skips existing local names",
+        requirement: "func combine(_: Int, _ `_arg0`: Int, _ _arg0_: Int) -> Int",
+        proxyMember: """
+        public func combine(_ _arg0__: Int, _ `_arg0`: Int, _ _arg0_: Int) -> Int {
+            self._resolved().combine(_arg0__, `_arg0`, _arg0_)
         }
         """
     ),
@@ -213,7 +222,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func lazily(_ value: @autoclosure () throws -> Int) rethrows -> Int",
         proxyMember: """
         public func lazily(_ value: @autoclosure () throws -> Int) rethrows -> Int {
-            try _resolved().lazily(try value())
+            try self._resolved().lazily(try value())
         }
         """
     ),
@@ -222,7 +231,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "func count<each Item>(_ items: repeat each Item) -> Int",
         proxyMember: """
         public func count<each Item>(_ items: repeat each Item) -> Int {
-            _resolved().count(repeat each items)
+            self._resolved().count(repeat each items)
         }
         """
     ),
@@ -231,7 +240,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "nonisolated func anywhere() -> String",
         proxyMember: """
         nonisolated public func anywhere() -> String {
-            _resolved().anywhere()
+            self._resolved().anywhere()
         }
         """
     ),
@@ -240,7 +249,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "subscript(index: Int) -> String { get }",
         proxyMember: """
         public subscript(index: Int) -> String {
-            _resolved() [index]
+            self._resolved() [index]
         }
         """
     ),
@@ -249,7 +258,7 @@ private let forwardedRequirements: [Forwarded] = [
         requirement: "subscript(row row: Int, column: Int, _ flag: Bool) -> Int { get }",
         proxyMember: """
         public subscript(row row: Int, column: Int, _ flag: Bool) -> Int {
-            _resolved() [row: row, column, flag]
+            self._resolved() [row: row, column, flag]
         }
         """
     ),
@@ -259,7 +268,7 @@ private let forwardedRequirements: [Forwarded] = [
         proxyMember: """
         @MainActor
         public subscript <Key>(key key: Key) -> Int where Key: Hashable {
-            _resolved() [key: key]
+            self._resolved() [key: key]
         }
         """
     ),
@@ -269,7 +278,7 @@ private let forwardedRequirements: [Forwarded] = [
         proxyMember: """
         public subscript(checked index: Int) -> String {
             get async throws {
-                try await (try _resolve()) [checked: index]
+                try await (try self._resolve()) [checked: index]
             }
         }
         """
@@ -280,7 +289,7 @@ private let forwardedRequirements: [Forwarded] = [
         proxyMember: """
         public subscript(typed index: Int) -> Int {
             get throws(ServiceError) {
-                try _resolved() [typed: index]
+                try self._resolved() [typed: index]
             }
         }
         """
@@ -336,6 +345,11 @@ private let rejectedInterfaces: [Rejected] = [
         "variadic subscripts",
         protocolSource: "public protocol Service { subscript(indices: Int...) -> Int { get } }",
         diagnostic: "requirement 'subscript': variadic parameters cannot be forwarded"
+    ),
+    Rejected(
+        "parameter-pack subscripts",
+        protocolSource: "public protocol Service { subscript<each Item>(_ items: repeat each Item) -> Int { get } }",
+        diagnostic: "requirement 'subscript': parameter packs in subscript indices cannot be forwarded"
     ),
     Rejected(
         "a method that returns Self",
