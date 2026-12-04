@@ -171,7 +171,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
 
     /// How a forwarding body reaches the plugin and which effect keywords it needs.
     private struct Forwarding {
-        /// `(try _resolve())` rethrows a load failure; `_resolved()` traps on it.
+        /// `(try self._resolve())` rethrows a load failure; `self._resolved()` traps on it.
         let resolve: String
         let effectPrefix: String
 
@@ -183,7 +183,7 @@ public struct DyLibInterfaceMacro: PeerMacro {
             let propagatesLoadFailure = canThrow
                 && throwsClause?.throwsSpecifier.tokenKind == .keyword(.throws)
                 && (thrownType == nil || ["any Error", "any Swift.Error"].contains(thrownType))
-            resolve = propagatesLoadFailure ? "(try _resolve())" : "_resolved()"
+            resolve = propagatesLoadFailure ? "(try self._resolve())" : "self._resolved()"
             effectPrefix = (canThrow ? "try " : "") + (isAsync ? "await " : "")
         }
     }
@@ -264,6 +264,9 @@ public struct DyLibInterfaceMacro: PeerMacro {
         /// A function labels an argument with a parameter's only name; a
         /// subscript labels it only when the parameter has two names.
         init(_ originalClause: FunctionParameterClauseSyntax, isSubscript: Bool) {
+            var localNames = Set(originalClause.parameters.map { parameter in
+                (parameter.secondName ?? parameter.firstName).text.filter { $0 != "`" }
+            })
             var arguments: [String] = []
             var parameters: [FunctionParameterSyntax] = []
             for (index, original) in originalClause.parameters.enumerated() {
@@ -279,6 +282,9 @@ public struct DyLibInterfaceMacro: PeerMacro {
                 if local == "_" {
                     // `_: Int` and `label _: Int` name nothing to forward.
                     local = "_arg\(index)"
+                    while !localNames.insert(local).inserted {
+                        local += "_"
+                    }
                     parameter = parameter
                         .with(\.firstName, parameter.firstName.with(\.trailingTrivia, .space))
                         .with(\.secondName, .identifier(local))
@@ -728,6 +734,10 @@ public struct DyLibInterfaceMacro: PeerMacro {
         }
         if declaration.parameterClause.parameters.contains(where: { $0.ellipsis != nil }) {
             return unsupported("variadic parameters cannot be forwarded")
+        }
+        if declaration.parameterClause.parameters.contains(where: { $0.type.is(PackExpansionTypeSyntax.self) }) {
+            // The compiler cannot compile the forwarding subscript expression.
+            return unsupported("parameter packs in subscript indices cannot be forwarded")
         }
         if mentionsSelf(declaration) {
             return unsupported(selfReason)

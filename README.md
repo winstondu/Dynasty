@@ -231,7 +231,7 @@ let dog = try AnimalPluginSpec.load(from: DyLibLibrary(
 
 **What a proxy carries over.** Attributes on a requirement (`@MainActor`, `@available`, `@discardableResult`) are copied to the forwarding member, and `@available` on the protocol is copied to the generated spec and proxy. A `Sendable` interface gets a `Sendable` proxy, and a global-actor interface (`@MainActor public protocol`) gets a proxy that a connection can still create from any context. A `nonisolated` requirement of such an interface stays `nonisolated` on the proxy.
 
-**What a proxy can forward.** Methods, get-only properties and get-only subscripts, with any mix of `async`, `throws`, typed throws and `rethrows`, and generics. Methods can also take parameter packs (`func count<each Item>(_ items: repeat each Item)`). A subscript with a parameter pack is not a shape to use: the macro emits its forwarder, but the Swift 6.4 beta compiler crashes on that forwarder, as it does on the same forwarder written by hand, so an interface with one does not build. Subscript indices keep their labels. Parameters that cannot be passed on by name are handled too: `inout`, `@autoclosure` (still evaluated lazily, by the plugin), a parameter with no name (`_: Int`), and one whose only name is a reserved word (`for: Int`, `await: Int`).
+**What a proxy can forward.** Methods, get-only properties and get-only subscripts, with any mix of `async`, `throws`, typed throws and `rethrows`, and generics. Methods can also take parameter packs (`func count<each Item>(_ items: repeat each Item)`). Parameter packs in subscript indices require `proxy: false` because the Swift 6.4 beta compiler crashes when compiling a forwarding subscript expression. Subscript indices keep their labels. Parameters that cannot be passed on by name are handled too: `inout`, `@autoclosure` (still evaluated lazily, by the plugin), a parameter with no name (`_: Int`), and one whose only name is a reserved word (`for: Int`, `await: Int`).
 
 **Proxy-less interfaces.** A lazy proxy cannot be generated for an interface that has any of these, and the macro names the one it found:
 
@@ -241,6 +241,7 @@ let dog = try AnimalPluginSpec.load(from: DyLibLibrary(
 | Class-constrained interfaces (`AnyObject`, `@objc`) and actor-constrained ones | A proxy would be a second object. `===`, `weak` references and `ObjectIdentifier` would see the proxy, not the plugin, and every `instance` would be a different one. Setters alone would work for a class; identity is what rules it out. |
 | `Self` in a requirement's signature | It means the plugin's own type, which the proxy is not. |
 | Initializer, static and associated-type requirements, variadic parameters | The proxy has no plugin type to forward them to, and a variadic argument list cannot be passed on. |
+| Parameter packs in subscript indices | The Swift compiler cannot compile the forwarding expression. |
 | An inherited protocol other than `Sendable`, in the inheritance clause or as `where Self:` | A macro cannot see the inherited requirements. |
 | Requirements inside `#if`, or declared by another macro | A macro cannot see which requirements those produce. |
 

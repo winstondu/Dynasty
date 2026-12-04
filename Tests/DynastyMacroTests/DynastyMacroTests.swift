@@ -82,7 +82,7 @@ private func assertExpansion(
                 }
 
                 public func speak() -> String {
-                    _resolved().speak()
+                    self._resolved().speak()
                 }
             }
             """
@@ -150,28 +150,28 @@ private func assertExpansion(
                 }
 
                 public func render<T>(_ value: T, count: Int, labeled amount: Int) -> String where T: CustomStringConvertible {
-                    _resolved().render(value, count: count, labeled: amount)
+                    self._resolved().render(value, count: count, labeled: amount)
                 }
 
                 public func fetch(_ id: Int) throws -> String {
-                    try (try _resolve()).fetch(id)
+                    try (try self._resolve()).fetch(id)
                 }
 
                 public func refresh() async {
-                    await _resolved().refresh()
+                    await self._resolved().refresh()
                 }
 
                 public func load() async throws -> Int {
-                    try await (try _resolve()).load()
+                    try await (try self._resolve()).load()
                 }
 
                 public var name: String {
-                    _resolved().name
+                    self._resolved().name
                 }
 
                 public var remoteName: String {
                     get async throws {
-                        try await (try _resolve()).remoteName
+                        try await (try self._resolve()).remoteName
                     }
                 }
             }
