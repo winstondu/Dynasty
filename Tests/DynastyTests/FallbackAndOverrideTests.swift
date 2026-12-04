@@ -514,54 +514,49 @@ import Testing
         #expect(attempts.current == 1)
     }
 
-    @Test func aPluginWhoseInitUsesTheOverrideFromATaskIsNotKeptAfterTheScope() throws {
+    @Test func aPluginWhoseInitUsesTheOverrideFromATaskIsNotKeptAfterTheScope() async throws {
         let greeter = connection(fallback: nil) { Plugin() }
-        let relay = connection(fallback: nil) { Relay(of: try resolvedInATask(greeter)) }
-        let inside = Collected<String>()
+        let greetings = Collected<String>()
+        let relay = connection(fallback: nil) {
+            let plugin = Relay(of: try resolvedInATask(greeter))
+            greetings.append(plugin.greet())
+            return plugin
+        }
 
-        let finished = finishes(within: 10, threads: [
-            {
-                greeter.withOverride(Fake("fake")) {
-                    inside.append((try? relay.resolve().greet()) ?? "failed")
-                }
-            },
-        ])
-
-        #expect(finished)
-        #expect(inside.all == ["relayed fake"])
+        // The synchronous initializer waits for a Swift task. Preload runs
+        // that initializer on a background queue while this test suspends.
+        try await greeter.withOverride(Fake("fake")) {
+            try await relay.preload()
+        }
+        #expect(greetings.all == ["relayed fake"])
         #expect(!relay.isLoaded)
-        try #expect(relay.resolve().greet() == "relayed plugin")
+
+        try await relay.preload()
+        #expect(greetings.all == ["relayed fake", "relayed plugin"])
+        #expect(relay.isLoaded)
     }
 
-    @Test func aTaskStartedByAPluginThatStaysLoadedDoesNotSeeTheOverride() {
+    @Test func aTaskStartedByAPluginThatStaysLoadedDoesNotSeeTheOverride() async throws {
         let greeter = connection(fallback: nil) { Plugin() }
         let loadIsOver = Gate()
-        let asked = DispatchSemaphore(value: 0)
-        let heard = Collected<String>()
+        let started = Late<Task<String, Error>>()
         // The plugin starts work that uses the greeter after its init returns.
         let starter = connection(fallback: nil) {
-            Task {
+            started.value = Task {
                 await loadIsOver.wait()
-                heard.append((try? greeter.resolve().greet()) ?? "failed")
-                asked.signal()
+                return try greeter.resolve().greet()
             }
             return Plugin()
         }
 
-        let finished = finishes(within: 10, threads: [
-            {
-                greeter.withOverride(Fake("fake")) {
-                    _ = try? starter.resolve()
-                    // Still inside the scope, but the load is over.
-                    loadIsOver.open()
-                    asked.wait()
-                }
-            },
-        ])
+        try await greeter.withOverride(Fake("fake")) {
+            _ = try starter.resolve()
+            // Still inside the scope, but the load is over.
+            loadIsOver.open()
+            try #expect(await started.value.value == "plugin")
+        }
 
-        #expect(finished)
         #expect(starter.isLoaded)
-        #expect(heard.all == ["plugin"])
     }
 
     @Test func aPluginLoadedByATaskThatOutlivesTheScopeIsNotKept() async throws {
@@ -876,7 +871,7 @@ private func resolvedInATask(_ connection: DyLibLazyPlugin<GreeterSpec>) throws 
         answer.value = Result { try connection.resolve() }
         answered.signal()
     }
-    answered.wait()
+    try #require(answered.wait(timeout: .now() + 10) == .success)
     return try answer.value.get()
 }
 
