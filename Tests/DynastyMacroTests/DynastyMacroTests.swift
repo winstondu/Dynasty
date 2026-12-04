@@ -44,7 +44,7 @@ private func assertExpansion(
                 func speak() -> String
             }
 
-            public enum AnimalPluginSpec: DyLibPluginSpec {
+            nonisolated public enum AnimalPluginSpec: DyLibPluginSpec {
                 public typealias Interface = any Animal
                 public static var symbolName: String {
                     "__dylib_entry_Animal"
@@ -112,7 +112,7 @@ private func assertExpansion(
                 var remoteName: String { get async throws }
             }
 
-            public enum ServicePluginSpec: DyLibPluginSpec {
+            nonisolated public enum ServicePluginSpec: DyLibPluginSpec {
                 public typealias Interface = any Service
                 public static var symbolName: String {
                     "__dylib_entry_Service"
@@ -192,7 +192,7 @@ private func assertExpansion(
                 mutating func update()
             }
 
-            public enum StatefulPluginSpec: DyLibPluginSpec {
+            nonisolated public enum StatefulPluginSpec: DyLibPluginSpec {
                 public typealias Interface = any Stateful
                 public static var symbolName: String {
                     "__dylib_entry_Stateful"
@@ -235,7 +235,7 @@ private func assertExpansion(
                 mutating func update()
             }
 
-            public enum StatefulPluginSpec: DyLibPluginSpec {
+            nonisolated public enum StatefulPluginSpec: DyLibPluginSpec {
                 public typealias Interface = any Stateful
                 public static var symbolName: String {
                     "__dylib_entry_Stateful"
@@ -425,7 +425,7 @@ private func assertExpansion(
             expandedSource: """
             public protocol Animal {}
 
-            public enum AnimalPluginSpec: DyLibPluginSpec {
+            nonisolated public enum AnimalPluginSpec: DyLibPluginSpec {
                 public typealias Interface = any Animal
                 public static var symbolName: String {
                     "__dylib_entry_Animal_v2"
@@ -536,8 +536,28 @@ private func assertExpansion(
                     try _dylibLazy.loadIfNeeded()
                 }
 
+                public static func preload() async throws {
+                    try await _dylibLazy.preload()
+                }
+
                 public static var isLoaded: Bool {
                     _dylibLazy.isLoaded
+                }
+
+                public static func withOverride<_DyLibOverrideResult>(_ implementation: any Animal, operation: () throws -> _DyLibOverrideResult) rethrows -> _DyLibOverrideResult {
+                    try _dylibLazy.withOverride(implementation, operation: operation)
+                }
+
+                public static func withOverride<_DyLibOverrideResult>(
+                    _ implementation: any Animal,
+                    isolation: isolated (any Actor)? = #isolation,
+                    operation: () async throws -> _DyLibOverrideResult
+                ) async rethrows -> _DyLibOverrideResult {
+                    try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)
+                }
+
+                public static func overrideForPreviews(_ implementation: (any Animal)?) {
+                    _dylibLazy.overrideForPreviews(implementation)
                 }
             }
 
@@ -579,8 +599,28 @@ private func assertExpansion(
                     try _dylibLazy.loadIfNeeded()
                 }
 
+                public static func preload() async throws {
+                    try await _dylibLazy.preload()
+                }
+
                 public static var isLoaded: Bool {
                     _dylibLazy.isLoaded
+                }
+
+                public static func withOverride<_DyLibOverrideResult>(_ implementation: any Namespace.Animal, operation: () throws -> _DyLibOverrideResult) rethrows -> _DyLibOverrideResult {
+                    try _dylibLazy.withOverride(implementation, operation: operation)
+                }
+
+                public static func withOverride<_DyLibOverrideResult>(
+                    _ implementation: any Namespace.Animal,
+                    isolation: isolated (any Actor)? = #isolation,
+                    operation: () async throws -> _DyLibOverrideResult
+                ) async rethrows -> _DyLibOverrideResult {
+                    try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)
+                }
+
+                public static func overrideForPreviews(_ implementation: (any Namespace.Animal)?) {
+                    _dylibLazy.overrideForPreviews(implementation)
                 }
             }
 
@@ -618,8 +658,28 @@ private func assertExpansion(
                     try _dylibLazy.loadIfNeeded()
                 }
 
+                public static func preload() async throws {
+                    try await _dylibLazy.preload()
+                }
+
                 public static var isLoaded: Bool {
                     _dylibLazy.isLoaded
+                }
+
+                public static func withOverride<_DyLibOverrideResult>(_ implementation: any Animal, operation: () throws -> _DyLibOverrideResult) rethrows -> _DyLibOverrideResult {
+                    try _dylibLazy.withOverride(implementation, operation: operation)
+                }
+
+                public static func withOverride<_DyLibOverrideResult>(
+                    _ implementation: any Animal,
+                    isolation: isolated (any Actor)? = #isolation,
+                    operation: () async throws -> _DyLibOverrideResult
+                ) async rethrows -> _DyLibOverrideResult {
+                    try await _dylibLazy.withOverride(implementation, isolation: isolation, operation: operation)
+                }
+
+                public static func overrideForPreviews(_ implementation: (any Animal)?) {
+                    _dylibLazy.overrideForPreviews(implementation)
                 }
             }
 

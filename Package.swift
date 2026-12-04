@@ -75,6 +75,21 @@ if ProcessInfo.processInfo.environment["DYLIB_DEV"] == "1" {
             swiftSettings: [.swiftLanguageMode(.v6)],
             linkerSettings: testLinkerSettings
         ),
+        // Swift 6 mode with the main actor as the module's default isolation,
+        // which is what Xcode gives a new app target. An interface and its
+        // connection declared in such a module must still compile.
+        .testTarget(
+            name: "DynastyMainActorTests",
+            dependencies: [
+                "Dynasty",
+                .product(name: "Testing", package: "swift-testing"),
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+                .unsafeFlags(["-default-isolation", "MainActor"]),
+            ],
+            linkerSettings: testLinkerSettings
+        ),
     ]
 }
 

@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// Connections to interfaces that have no generated lazy proxy. Both targets
+// Connections to interfaces that have no generated lazy proxy. Every target
 // must FAIL to build, with an error that says why; see ../run.sh.
 let package = Package(
     name: "MissingProxy",
@@ -11,6 +11,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "ProxyFalse", dependencies: ["Dynasty"]),
+        .target(name: "ProxyFalseWithFallback", dependencies: ["Dynasty"]),
         .target(name: "RejectedRequirement", dependencies: ["Dynasty"]),
     ],
     swiftLanguageModes: [.v6]

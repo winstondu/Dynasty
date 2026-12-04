@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compile-fail harness for interfaces without a lazy proxy. `swift test` cannot
-# hold code that must not compile, so this builds two small targets and checks
-# what the compiler says about each.
+# hold code that must not compile, so this builds a few small targets and
+# checks what the compiler says about each.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,6 +35,13 @@ expect_error() {
 
 echo "== @DyLibConnect to an interface declared proxy: false"
 expect_error ProxyFalse \
+    "'CounterLazyProxy' is unavailable" \
+    "Counter has no lazy proxy because it is declared @DyLibInterface(proxy: false)" \
+    "CounterPluginSpec.load(from:)" \
+    "DyLibLazyPlugin<CounterPluginSpec>"
+
+echo "== @DyLibConnect with a fallback to an interface declared proxy: false"
+expect_error ProxyFalseWithFallback \
     "'CounterLazyProxy' is unavailable" \
     "Counter has no lazy proxy because it is declared @DyLibInterface(proxy: false)" \
     "CounterPluginSpec.load(from:)" \
