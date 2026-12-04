@@ -55,13 +55,18 @@ private enum PluginNaming {
 /// A stable hash of what a protocol requires, so that a plugin compiled
 /// against one body of the protocol can be told apart from another.
 private enum InterfaceFingerprint {
-    /// Covers the protocol's name, its primary associated types, its
-    /// inheritance clause, its `where` clause, its attributes, and every
-    /// member in declaration order (the order fixes the witness table layout).
+    /// Covers the protocol's name, declaration modifiers, primary associated
+    /// types, inheritance and `where` clauses, attributes, and all members in
+    /// declaration order (the order fixes the witness table layout).
     /// Whitespace and comments do not count; anything else does, so a change
     /// that happens to be ABI-compatible still asks for a plugin rebuild.
     static func literal(for declaration: ProtocolDeclSyntax) -> String {
         var parts = [declaration.name.text]
+        // Every supported declaration is public. Other modifiers can change
+        // its requirements, for example by opting out of inherited isolation.
+        parts += declaration.modifiers
+            .filter { $0.name.text != "public" }
+            .map { tokens(of: $0) }
         if let primaryAssociatedTypes = declaration.primaryAssociatedTypeClause {
             parts.append(tokens(of: primaryAssociatedTypes))
         }

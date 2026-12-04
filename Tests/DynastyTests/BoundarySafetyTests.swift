@@ -34,6 +34,15 @@ import Testing
         }
     }
 
+    @Test func aWrongSpecIsReportedEvenWhenItsFingerprintDiffers() {
+        #expect(throws: DyLibError.specTypeMismatch(
+            expected: String(describing: WrongSpecPlugin.self),
+            found: String(describing: CurrentPlugin.self)
+        )) {
+            try DyLibLoader().load(WrongSpecPlugin.self, from: thisBinary)
+        }
+    }
+
     @Test func aStalePluginIsRejectedBeforeItsImplementationIsCreated() {
         staleFactoryCalls.reset()
 
@@ -146,6 +155,11 @@ extension GreeterSpec {
 
 private enum CurrentPlugin: GreeterSpec {
     static let symbolName = "dynasty_boundary_test_current"
+}
+
+private enum WrongSpecPlugin: GreeterSpec {
+    static let symbolName = CurrentPlugin.symbolName
+    static let interfaceFingerprint = fingerprintLastRelease
 }
 
 private enum StalePlugin: GreeterSpec {
