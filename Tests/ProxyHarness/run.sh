@@ -7,6 +7,9 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG="$HERE/MissingProxy"
 OUT="$HERE/.out"
+# One scratch directory for every package the example and harness scripts build,
+# so a checkout compiles swift-syntax and Dynasty once instead of once per package.
+SCRATCH="$HERE/../../.build/packages"
 mkdir -p "$OUT"
 fail=0
 pass() { echo "PASS $*"; }
@@ -16,7 +19,7 @@ bad() { echo "FAIL $*"; fail=1; }
 expect_error() {
     local target="$1"; shift
     local before=$fail
-    if swift build --package-path "$PKG" --target "$target" >"$OUT/$target.log" 2>&1; then
+    if swift build --package-path "$PKG" --scratch-path "$SCRATCH" --target "$target" >"$OUT/$target.log" 2>&1; then
         bad "$target: compiled, but its interface has no proxy"
         return
     fi

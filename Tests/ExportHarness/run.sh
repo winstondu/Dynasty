@@ -9,13 +9,16 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG="$HERE/IsolatedExport"
 OUT="$HERE/.out"
+# One scratch directory for every package the example and harness scripts build,
+# so a checkout compiles swift-syntax and Dynasty once instead of once per package.
+SCRATCH="$HERE/../../.build/packages"
 mkdir -p "$OUT"
 fail=0
 pass() { echo "PASS $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 
 echo "== a plain public init() on a plugin for a @MainActor interface"
-if swift build --package-path "$PKG" --target PlainInitPlugin >"$OUT/PlainInitPlugin.log" 2>&1; then
+if swift build --package-path "$PKG" --scratch-path "$SCRATCH" --target PlainInitPlugin >"$OUT/PlainInitPlugin.log" 2>&1; then
     bad "PlainInitPlugin compiled, but its init() is main-actor isolated"
 else
     LOG="$OUT/PlainInitPlugin.log"
@@ -34,7 +37,7 @@ else
 fi
 
 echo "== the fix the message names: nonisolated public init()"
-if swift build --package-path "$PKG" --target NonisolatedInitPlugin >"$OUT/NonisolatedInitPlugin.log" 2>&1; then
+if swift build --package-path "$PKG" --scratch-path "$SCRATCH" --target NonisolatedInitPlugin >"$OUT/NonisolatedInitPlugin.log" 2>&1; then
     pass "NonisolatedInitPlugin: builds"
 else
     grep -E "error:" "$OUT/NonisolatedInitPlugin.log" | sort -u | head -3 | sed 's/^/  | /'

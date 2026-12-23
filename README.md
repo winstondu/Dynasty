@@ -514,6 +514,8 @@ Tests/ProxyHarness/run.sh      # connecting to an interface without a proxy fail
 Tests/ExportHarness/run.sh     # a plugin for a @MainActor interface with a plain init() fails, and the output names the fix
 ```
 
+The example and harness scripts share one SwiftPM scratch directory, `.build/packages`, so each checkout compiles swift-syntax once for all of them. Scripts run at the same time wait for each other. Delete `.build` to reclaim all of a checkout's build output.
+
 ### Differences from DyLibRuntimeLoader
 
 Steve Dao's [DyLibRuntimeLoader](https://github.com/duyquang91/DyLibRuntimeLoader) proved the core idea: put an implementation in a framework, open it with `dlopen`, and get an instance back through a C entry point. Dynasty keeps that idea and changes how each side of the boundary is written and checked:

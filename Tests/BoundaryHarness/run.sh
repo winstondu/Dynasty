@@ -24,6 +24,11 @@ esac
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST="$HERE/.dist-$CONFIG"
+# One scratch directory for every package the example and harness scripts build,
+# so a checkout compiles swift-syntax and Dynasty once instead of once per package.
+# The two outdated builds below use other compiler flags, so each keeps its own.
+BUILD="$HERE/../../.build"
+SCRATCH="$BUILD/packages"
 fail=0
 pass() { echo "PASS $*"; }
 bad() { echo "FAIL $*"; fail=1; }
@@ -33,18 +38,18 @@ build() {
 }
 bin() { swift build -c "$CONFIG" --show-bin-path "$@"; }
 
-CURRENT=(--package-path "$HERE/GreeterPlugin")
+CURRENT=(--package-path "$HERE/GreeterPlugin" --scratch-path "$SCRATCH")
 LAST_RELEASE=(
     --package-path "$HERE/GreeterPlugin"
-    --scratch-path "$HERE/GreeterPlugin/.build-stale"
+    --scratch-path "$BUILD/packages-stale"
     -Xswiftc -DINTERFACE_AS_OF_LAST_RELEASE
 )
 CONSTRAINED=(
     --package-path "$HERE/GreeterPlugin"
-    --scratch-path "$HERE/GreeterPlugin/.build-constrained"
+    --scratch-path "$BUILD/packages-constrained"
     -Xswiftc -DINTERFACE_BEFORE_CONSTRAINT_WAS_DROPPED
 )
-HOST=(--package-path "$HERE/BoundaryHost")
+HOST=(--package-path "$HERE/BoundaryHost" --scratch-path "$SCRATCH")
 
 build "${CURRENT[@]}"
 build "${LAST_RELEASE[@]}"

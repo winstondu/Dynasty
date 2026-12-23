@@ -6,12 +6,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 EX="$ROOT/Examples"
 DIST="$HERE/.dist"
+# One scratch directory for every package the example and harness scripts build,
+# so a checkout compiles swift-syntax and Dynasty once instead of once per package.
+SCRATCH="$ROOT/.build/packages"
 fail=0
 pass() { echo "PASS $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 
-build() { swift build --package-path "$1" -c debug >/dev/null 2>"$DIST.err" || { cat "$DIST.err"; echo "build failed: $1"; exit 2; }; }
-bin() { swift build --package-path "$1" -c debug --show-bin-path; }
+build() { swift build --package-path "$1" --scratch-path "$SCRATCH" -c debug >/dev/null 2>"$DIST.err" || { cat "$DIST.err"; echo "build failed: $1"; exit 2; }; }
+bin() { swift build --package-path "$1" --scratch-path "$SCRATCH" -c debug --show-bin-path; }
 
 for p in "$EX/AnimalInterface" "$EX/TrickInterface" "$EX/CatPlugin" "$EX/BackflipPlugin" "$HERE/LoggedDogPlugin" "$HERE/LoggerHost"; do
     build "$p"
@@ -63,7 +66,7 @@ n=$(grep -c "DOGLOG willLoad interface=Trick" "$DIST/dog.err")
 grep -q "HOSTLOG.*BackflipPlugin" "$DIST/dog.err" && bad "plugin-to-plugin: host logger saw the plugin's connection"
 
 echo "== compile-fail: non-conforming logger type"
-if swift build --package-path "$HERE/CompileFail" >"$DIST/cf.out" 2>&1; then
+if swift build --package-path "$HERE/CompileFail" --scratch-path "$SCRATCH" >"$DIST/cf.out" 2>&1; then
     bad "compile-fail: logger: NotALogger.self compiled"
 else
     # Some toolchains color diagnostics even when writing to a file.
